@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from 'drizzle-orm';
-import { db } from './index.ts';
+import { db, describeSafeDbError } from './index.ts';
 import {
   adminCredentials,
   adminLoginAttempts,
@@ -82,8 +82,14 @@ function assertDbReadyOrDevFallback(): boolean {
 }
 
 function wrapDbError(context: string, error: unknown): never {
-  console.error(`[DB:${context}]`, error);
-  throw new Error('Database query failed. Please try again later.', { cause: error });
+  const info = describeSafeDbError(error);
+  console.error(`[DB:${context}]`, info);
+  const wrapped = new Error(
+    `Database query failed (${info.category}${info.code ? `:${info.code}` : ''}).`,
+    { cause: error }
+  ) as Error & { safeDbInfo?: typeof info };
+  wrapped.safeDbInfo = info;
+  throw wrapped;
 }
 
 function mapCategoryRow(row: typeof categories.$inferSelect): Category {

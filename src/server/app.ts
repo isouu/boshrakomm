@@ -8,6 +8,11 @@ import {
   initialSiteContent,
 } from '../data/mockData.ts';
 import {
+  checkDatabaseHealth,
+  describeSafeDbError,
+  getDatabaseUrl,
+} from '../db/index.ts';
+import {
   bootstrapPrimaryAdminCredential,
   clearAllLoginAttemptsOnce,
   collectAllReferencedImageUrls,
@@ -138,6 +143,10 @@ function sendWithEtag(
 
 let initialSeedPromise: Promise<void> | null = null;
 async function ensureSeededOnce(): Promise<void> {
+  // Never run DDL/ALTER TABLE/seeding writes on read-only production GET requests
+  if (process.env['VERCEL'] === '1' || process.env['NODE_ENV'] === 'production') {
+    return;
+  }
   if (!initialSeedPromise) {
     initialSeedPromise = (async () => {
       await seedDatabase(
@@ -285,21 +294,34 @@ export function createApiApp(): express.Express {
   app.use('/api/uploads/image', express.json({ limit: '12mb' }));
   app.use(express.json({ limit: '1mb' }));
 
-  // Lightweight health check for Cloud Run / proxy diagnostics (no secrets exposed)
-  app.get('/api/health', (_req, res) => {
+  // Lightweight health check + optional live DB ping (?db=1) with no secrets or customer data exposed
+  app.get('/api/health', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({
+    const databaseConfigured = Boolean(getDatabaseUrl() || process.env['SQL_HOST']?.trim());
+    const basePayload = {
       ok: true,
-      databaseConfigured: Boolean(process.env['DATABASE_URL']?.trim() || process.env['SQL_HOST']?.trim()),
-      usingNeonUrl: Boolean(process.env['DATABASE_URL']?.trim()),
+      databaseConfigured,
+      usingNeonUrl: Boolean(getDatabaseUrl()),
       cloudinaryConfigured: isCloudinaryConfigured(),
       vercel: Boolean(process.env['VERCEL']),
       uptimeSeconds: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
-    });
+    };
+
+    if (req.query['db'] === '1' || req.query['db'] === 'true') {
+      const dbHealth = await checkDatabaseHealth();
+      res.status(dbHealth.connected ? 200 : 503).json({
+        ...basePayload,
+        ok: dbHealth.connected,
+        database: dbHealth,
+      });
+      return;
+    }
+
+    res.json(basePayload);
   });
 
-  // Public Storefront Read (cached per tag with ETag 304 and automatic DB fallback; no PII/orders)
+  // Public Storefront Read (strictly read-only in production; cached per tag with ETag 304; no PII/orders)
   app.get('/api/storefront', async (req, res) => {
     try {
       await ensureSeededOnce();
@@ -327,12 +349,21 @@ export function createApiApp(): express.Express {
         cloudinaryEnabled: isCloudinaryConfigured(),
       });
     } catch (error) {
-      console.error('[API /api/storefront]', error);
-      const message =
-        error instanceof Error && error.message.includes('DATABASE_URL')
-          ? 'قاعدة البيانات غير مهيأة على الخادم (DATABASE_URL غير مضبوط).'
-          : 'تعذّر تحميل بيانات المتجر من قاعدة البيانات حالياً.';
-      res.status(503).json({ error: message });
+      const info = describeSafeDbError(error);
+      console.error('[API /api/storefront]', info);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(503).json({
+        error:
+          info.category === 'DATABASE_URL_MISSING'
+            ? 'قاعدة البيانات غير مهيأة على الخادم (DATABASE_URL غير مضبوط).'
+            : info.category === 'DB_SCHEMA_ERROR'
+            ? 'تعذّر قراءة جداول المتجر في قاعدة البيانات. تحقق من بنية الجداول.'
+            : info.category === 'DB_AUTH_ERROR'
+            ? 'فشل التحقق من بيانات الاتصال بقاعدة البيانات.'
+            : 'تعذّر تحميل بيانات المتجر من قاعدة البيانات حالياً.',
+        errorCode: info.category,
+        ...(info.code ? { dbCode: info.code } : {}),
+      });
     }
   });
 
@@ -342,8 +373,10 @@ export function createApiApp(): express.Express {
       const cached = await getCachedByTag('products', listProducts);
       sendWithEtag(req, res, cached.etag, cached.cacheStatus, { products: cached.data });
     } catch (error) {
-      console.error('[API GET /api/products]', error);
-      res.status(500).json({ error: 'تعذّر تحميل المنتجات حالياً.' });
+      const info = describeSafeDbError(error);
+      console.error('[API GET /api/products]', info);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(503).json({ error: 'تعذّر تحميل المنتجات حالياً.', errorCode: info.category });
     }
   });
 
@@ -353,8 +386,10 @@ export function createApiApp(): express.Express {
       const cached = await getCachedByTag('categories', listCategories);
       sendWithEtag(req, res, cached.etag, cached.cacheStatus, { categories: cached.data });
     } catch (error) {
-      console.error('[API GET /api/categories]', error);
-      res.status(500).json({ error: 'تعذّر تحميل التصنيفات حالياً.' });
+      const info = describeSafeDbError(error);
+      console.error('[API GET /api/categories]', info);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(503).json({ error: 'تعذّر تحميل التصنيفات حالياً.', errorCode: info.category });
     }
   });
 
@@ -366,8 +401,10 @@ export function createApiApp(): express.Express {
         siteContent: cached.data ?? initialSiteContent,
       });
     } catch (error) {
-      console.error('[API GET /api/site-content]', error);
-      res.status(500).json({ error: 'تعذّر تحميل محتوى المتجر حالياً.' });
+      const info = describeSafeDbError(error);
+      console.error('[API GET /api/site-content]', info);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(503).json({ error: 'تعذّر تحميل محتوى المتجر حالياً.', errorCode: info.category });
     }
   });
 
@@ -567,7 +604,8 @@ export function createApiApp(): express.Express {
         databaseUnavailable: false,
       });
     } catch (error) {
-      console.error('[API GET /api/auth/status]', error instanceof Error ? error.message : 'Error');
+      const info = describeSafeDbError(error);
+      console.error('[API GET /api/auth/status]', info);
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         initialized: false,
@@ -577,7 +615,11 @@ export function createApiApp(): express.Express {
         role: null,
         cloudinaryEnabled: isCloudinaryConfigured(),
         databaseUnavailable: true,
-        error: 'تعذّر الاتصال بجداول حساب المدير. تأكد من إضافة DATABASE_URL لقاعدة Neon في إعدادات الأسرار.',
+        errorCode: info.category,
+        error:
+          info.category === 'DATABASE_URL_MISSING'
+            ? 'قاعدة البيانات غير مهيأة على الخادم (DATABASE_URL غير مضبوط).'
+            : 'تعذّر الاتصال بجداول حساب المدير. يرجى التحقق من إعدادات قاعدة البيانات.',
       });
     }
   });

@@ -107,10 +107,8 @@ export async function getCachedByTag<T>(
       }
     }
   } catch (cacheErr) {
-    // Fallback strictly to direct database read if cache layer encounters any unexpected issue
-    console.warn(`[StoreCache:${tag}] Fallback to direct DB query:`, cacheErr instanceof Error ? cacheErr.message : 'Error');
-    const fresh = await loader();
-    return { data: fresh, etag: computeEtag(fresh), cacheStatus: 'BYPASS' };
+    // Propagate real database/loader errors without hiding them or double-querying PostgreSQL
+    throw cacheErr;
   }
 }
 

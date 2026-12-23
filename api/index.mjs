@@ -573,9 +573,6 @@ var initialSiteContent = {
   featuredBrands: ["BOSHRakom Priv\xE9", "Maison Lumi\xE8re", "Aurelia Botanicals", "Velours Paris"]
 };
 
-// src/db/repository.ts
-import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
-
 // src/db/index.ts
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
@@ -778,6 +775,57 @@ var orderItemsRelations = relations(orderItems, ({ one }) => ({
 }));
 
 // src/db/index.ts
+function redactSecrets(input) {
+  return input.replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, "postgresql://[REDACTED]").replace(/cloudinary:\/\/[^\s'"]+/gi, "cloudinary://[REDACTED]").replace(/password=[^\s&'"]+/gi, "password=[REDACTED]").slice(0, 600);
+}
+function describeSafeDbError(error) {
+  let current = error;
+  let pgCode;
+  let severity;
+  let table;
+  let column;
+  let constraint;
+  let routine;
+  let bestMessage = "Unknown database error";
+  for (let depth = 0; depth < 5 && current; depth++) {
+    if (current instanceof Error) {
+      const e = current;
+      if (!pgCode && typeof e.code === "string") pgCode = e.code;
+      if (!severity && typeof e.severity === "string") severity = e.severity;
+      if (!table && typeof e.table === "string") table = e.table;
+      if (!column && typeof e.column === "string") column = e.column;
+      if (!constraint && typeof e.constraint === "string") constraint = e.constraint;
+      if (!routine && typeof e.routine === "string") routine = e.routine;
+      if (e.message) bestMessage = e.message;
+      current = e.cause;
+    } else {
+      break;
+    }
+  }
+  const sanitizedMessage = redactSecrets(bestMessage);
+  let category = "DB_QUERY_ERROR";
+  if (sanitizedMessage.includes("DATABASE_URL")) {
+    category = "DATABASE_URL_MISSING";
+  } else if (pgCode === "28P01" || pgCode === "28000") {
+    category = "DB_AUTH_ERROR";
+  } else if (pgCode === "42P01" || pgCode === "42703" || pgCode === "42883") {
+    category = "DB_SCHEMA_ERROR";
+  } else if (pgCode === "SELF_SIGNED_CERT_IN_CHAIN" || pgCode === "UNABLE_TO_VERIFY_LEAF_SIGNATURE" || /ssl|certificate|tls/i.test(sanitizedMessage)) {
+    category = "DB_SSL_ERROR";
+  } else if (pgCode === "ECONNREFUSED" || pgCode === "ENOTFOUND" || pgCode === "ETIMEDOUT" || pgCode === "ECONNRESET" || pgCode === "57P01" || /timeout|ECONNREFUSED|ENOTFOUND|connection terminated/i.test(sanitizedMessage)) {
+    category = "DB_CONNECTION_ERROR";
+  }
+  return {
+    ...pgCode ? { code: pgCode } : {},
+    ...severity ? { severity } : {},
+    ...table ? { table } : {},
+    ...column ? { column } : {},
+    ...constraint ? { constraint } : {},
+    ...routine ? { routine } : {},
+    category,
+    message: sanitizedMessage
+  };
+}
 function sanitizeRawUrl(raw) {
   if (!raw) return "";
   let trimmed = raw.trim();
@@ -811,13 +859,11 @@ var createPool = () => {
         connectionTimeoutMillis: 15e3
       });
       global._postgresPool.on("error", (err) => {
-        console.error("[DB] Unexpected error on idle SQL pool client:", err.message);
+        console.error("[DB] Unexpected error on idle SQL pool client:", redactSecrets(err.message));
       });
     } catch (err) {
-      console.error(
-        "[DB] Could not create PostgreSQL pool:",
-        err instanceof Error ? err.message : "Invalid configuration"
-      );
+      const info = describeSafeDbError(err);
+      console.error("[DB] Could not create PostgreSQL pool:", info);
       return null;
     }
   }
@@ -825,8 +871,61 @@ var createPool = () => {
 };
 var pool = createPool();
 var db = pool ? drizzle(pool, { schema: schema_exports }) : null;
+var REQUIRED_TABLES = [
+  "categories",
+  "products",
+  "product_variants",
+  "site_content",
+  "admin_credentials",
+  "admin_sessions",
+  "admin_login_attempts",
+  "orders",
+  "order_items",
+  "customers",
+  "contact_messages"
+];
+async function checkDatabaseHealth() {
+  if (!pool) {
+    return {
+      configured: false,
+      connected: false,
+      error: {
+        category: "DATABASE_URL_MISSING",
+        message: "DATABASE_URL is not configured on the server."
+      }
+    };
+  }
+  const start = Date.now();
+  try {
+    await pool.query("SELECT 1");
+    const tablesRes = await pool.query(
+      `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`
+    );
+    const presentSet = new Set(tablesRes.rows.map((r) => r.table_name));
+    const tables = {};
+    for (const name of REQUIRED_TABLES) {
+      tables[name] = presentSet.has(name);
+    }
+    return {
+      configured: true,
+      connected: true,
+      latencyMs: Date.now() - start,
+      tables
+    };
+  } catch (err) {
+    const info = describeSafeDbError(err);
+    console.error("[DB:healthCheck]", info);
+    return {
+      configured: true,
+      connected: false,
+      latencyMs: Date.now() - start,
+      error: info
+    };
+  }
+}
 
 // src/db/repository.ts
+import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
 var PRIMARY_ADMIN_ID = "primary";
 var LOGIN_WINDOW_MS = 15 * 60 * 1e3;
 var LOGIN_MAX_FAILURES = 5;
@@ -847,8 +946,14 @@ function assertDbReadyOrDevFallback() {
   return false;
 }
 function wrapDbError(context, error) {
-  console.error(`[DB:${context}]`, error);
-  throw new Error("Database query failed. Please try again later.", { cause: error });
+  const info = describeSafeDbError(error);
+  console.error(`[DB:${context}]`, info);
+  const wrapped = new Error(
+    `Database query failed (${info.category}${info.code ? `:${info.code}` : ""}).`,
+    { cause: error }
+  );
+  wrapped.safeDbInfo = info;
+  throw wrapped;
 }
 function mapCategoryRow(row) {
   return {
@@ -2671,9 +2776,7 @@ async function getCachedByTag(tag, loader, ttlMs = DEFAULT_TTL_MS) {
       }
     }
   } catch (cacheErr) {
-    console.warn(`[StoreCache:${tag}] Fallback to direct DB query:`, cacheErr instanceof Error ? cacheErr.message : "Error");
-    const fresh = await loader();
-    return { data: fresh, etag: computeEtag(fresh), cacheStatus: "BYPASS" };
+    throw cacheErr;
   }
 }
 
@@ -2755,6 +2858,9 @@ function sendWithEtag(req, res, etag, cacheStatus, payload) {
 }
 var initialSeedPromise = null;
 async function ensureSeededOnce() {
+  if (process.env["VERCEL"] === "1" || process.env["NODE_ENV"] === "production") {
+    return;
+  }
   if (!initialSeedPromise) {
     initialSeedPromise = (async () => {
       await seedDatabase(
@@ -2882,17 +2988,28 @@ function createApiApp() {
   app.use("/api/uploads/cloudinary", express.json({ limit: "12mb" }));
   app.use("/api/uploads/image", express.json({ limit: "12mb" }));
   app.use(express.json({ limit: "1mb" }));
-  app.get("/api/health", (_req, res) => {
+  app.get("/api/health", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
-    res.json({
+    const databaseConfigured = Boolean(getDatabaseUrl() || process.env["SQL_HOST"]?.trim());
+    const basePayload = {
       ok: true,
-      databaseConfigured: Boolean(process.env["DATABASE_URL"]?.trim() || process.env["SQL_HOST"]?.trim()),
-      usingNeonUrl: Boolean(process.env["DATABASE_URL"]?.trim()),
+      databaseConfigured,
+      usingNeonUrl: Boolean(getDatabaseUrl()),
       cloudinaryConfigured: isCloudinaryConfigured(),
       vercel: Boolean(process.env["VERCEL"]),
       uptimeSeconds: Math.round(process.uptime()),
       timestamp: (/* @__PURE__ */ new Date()).toISOString()
-    });
+    };
+    if (req.query["db"] === "1" || req.query["db"] === "true") {
+      const dbHealth = await checkDatabaseHealth();
+      res.status(dbHealth.connected ? 200 : 503).json({
+        ...basePayload,
+        ok: dbHealth.connected,
+        database: dbHealth
+      });
+      return;
+    }
+    res.json(basePayload);
   });
   app.get("/api/storefront", async (req, res) => {
     try {
@@ -2911,9 +3028,14 @@ function createApiApp() {
         cloudinaryEnabled: isCloudinaryConfigured()
       });
     } catch (error) {
-      console.error("[API /api/storefront]", error);
-      const message = error instanceof Error && error.message.includes("DATABASE_URL") ? "\u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645 (DATABASE_URL \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637)." : "\u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0645\u064A\u0644 \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0645\u062A\u062C\u0631 \u0645\u0646 \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u062D\u0627\u0644\u064A\u0627\u064B.";
-      res.status(503).json({ error: message });
+      const info = describeSafeDbError(error);
+      console.error("[API /api/storefront]", info);
+      res.setHeader("Cache-Control", "no-store");
+      res.status(503).json({
+        error: info.category === "DATABASE_URL_MISSING" ? "\u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645 (DATABASE_URL \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637)." : info.category === "DB_SCHEMA_ERROR" ? "\u062A\u0639\u0630\u0651\u0631 \u0642\u0631\u0627\u0621\u0629 \u062C\u062F\u0627\u0648\u0644 \u0627\u0644\u0645\u062A\u062C\u0631 \u0641\u064A \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A. \u062A\u062D\u0642\u0642 \u0645\u0646 \u0628\u0646\u064A\u0629 \u0627\u0644\u062C\u062F\u0627\u0648\u0644." : info.category === "DB_AUTH_ERROR" ? "\u0641\u0634\u0644 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A." : "\u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0645\u064A\u0644 \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0645\u062A\u062C\u0631 \u0645\u0646 \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u062D\u0627\u0644\u064A\u0627\u064B.",
+        errorCode: info.category,
+        ...info.code ? { dbCode: info.code } : {}
+      });
     }
   });
   app.get("/api/products", async (req, res) => {
@@ -2922,8 +3044,10 @@ function createApiApp() {
       const cached = await getCachedByTag("products", listProducts);
       sendWithEtag(req, res, cached.etag, cached.cacheStatus, { products: cached.data });
     } catch (error) {
-      console.error("[API GET /api/products]", error);
-      res.status(500).json({ error: "\u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u0645\u0646\u062A\u062C\u0627\u062A \u062D\u0627\u0644\u064A\u0627\u064B." });
+      const info = describeSafeDbError(error);
+      console.error("[API GET /api/products]", info);
+      res.setHeader("Cache-Control", "no-store");
+      res.status(503).json({ error: "\u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u0645\u0646\u062A\u062C\u0627\u062A \u062D\u0627\u0644\u064A\u0627\u064B.", errorCode: info.category });
     }
   });
   app.get("/api/categories", async (req, res) => {
@@ -2932,8 +3056,10 @@ function createApiApp() {
       const cached = await getCachedByTag("categories", listCategories);
       sendWithEtag(req, res, cached.etag, cached.cacheStatus, { categories: cached.data });
     } catch (error) {
-      console.error("[API GET /api/categories]", error);
-      res.status(500).json({ error: "\u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u062A\u0635\u0646\u064A\u0641\u0627\u062A \u062D\u0627\u0644\u064A\u0627\u064B." });
+      const info = describeSafeDbError(error);
+      console.error("[API GET /api/categories]", info);
+      res.setHeader("Cache-Control", "no-store");
+      res.status(503).json({ error: "\u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u062A\u0635\u0646\u064A\u0641\u0627\u062A \u062D\u0627\u0644\u064A\u0627\u064B.", errorCode: info.category });
     }
   });
   app.get("/api/site-content", async (req, res) => {
@@ -2944,8 +3070,10 @@ function createApiApp() {
         siteContent: cached.data ?? initialSiteContent
       });
     } catch (error) {
-      console.error("[API GET /api/site-content]", error);
-      res.status(500).json({ error: "\u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0645\u064A\u0644 \u0645\u062D\u062A\u0648\u0649 \u0627\u0644\u0645\u062A\u062C\u0631 \u062D\u0627\u0644\u064A\u0627\u064B." });
+      const info = describeSafeDbError(error);
+      console.error("[API GET /api/site-content]", info);
+      res.setHeader("Cache-Control", "no-store");
+      res.status(503).json({ error: "\u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0645\u064A\u0644 \u0645\u062D\u062A\u0648\u0649 \u0627\u0644\u0645\u062A\u062C\u0631 \u062D\u0627\u0644\u064A\u0627\u064B.", errorCode: info.category });
     }
   });
   app.post("/api/orders", async (req, res) => {
@@ -3105,7 +3233,8 @@ function createApiApp() {
         databaseUnavailable: false
       });
     } catch (error) {
-      console.error("[API GET /api/auth/status]", error instanceof Error ? error.message : "Error");
+      const info = describeSafeDbError(error);
+      console.error("[API GET /api/auth/status]", info);
       res.setHeader("Cache-Control", "no-store");
       res.json({
         initialized: false,
@@ -3115,7 +3244,8 @@ function createApiApp() {
         role: null,
         cloudinaryEnabled: isCloudinaryConfigured(),
         databaseUnavailable: true,
-        error: "\u062A\u0639\u0630\u0651\u0631 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u062C\u062F\u0627\u0648\u0644 \u062D\u0633\u0627\u0628 \u0627\u0644\u0645\u062F\u064A\u0631. \u062A\u0623\u0643\u062F \u0645\u0646 \u0625\u0636\u0627\u0641\u0629 DATABASE_URL \u0644\u0642\u0627\u0639\u062F\u0629 Neon \u0641\u064A \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u0623\u0633\u0631\u0627\u0631."
+        errorCode: info.category,
+        error: info.category === "DATABASE_URL_MISSING" ? "\u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645 (DATABASE_URL \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637)." : "\u062A\u0639\u0630\u0651\u0631 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u062C\u062F\u0627\u0648\u0644 \u062D\u0633\u0627\u0628 \u0627\u0644\u0645\u062F\u064A\u0631. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A."
       });
     }
   });
