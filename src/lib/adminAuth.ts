@@ -112,6 +112,69 @@ export function clearAdminSessionCookie(res: Response): void {
   );
 }
 
+export function getAllowedCorsOrigins(): Set<string> {
+  const allowed = new Set<string>();
+  const rawList = [
+    process.env['CORS_ORIGIN'],
+    process.env['ALLOWED_ORIGINS'],
+  ]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .join(',');
+
+  for (const entry of rawList.split(',')) {
+    const trimmed = entry.trim().replace(/\/+$/, '');
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        allowed.add(parsed.origin.toLowerCase());
+      }
+    } catch {
+      // Ignore invalid origin entries
+    }
+  }
+
+  for (const vercelHost of [
+    process.env['VERCEL_URL'],
+    process.env['VERCEL_BRANCH_URL'],
+    process.env['VERCEL_PROJECT_PRODUCTION_URL'],
+  ]) {
+    const host = vercelHost?.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    if (host) {
+      allowed.add(`https://${host.toLowerCase()}`);
+    }
+  }
+
+  return allowed;
+}
+
+export function isOriginAllowedForRequest(req: Request, origin: string): boolean {
+  let originUrl: URL;
+  try {
+    originUrl = new URL(origin);
+  } catch {
+    return false;
+  }
+
+  const originHost = originUrl.host.toLowerCase();
+  const originNormalized = originUrl.origin.toLowerCase();
+
+  const forwardedHostRaw = req.headers['x-forwarded-host'];
+  const forwardedHost = (
+    Array.isArray(forwardedHostRaw) ? forwardedHostRaw[0] : forwardedHostRaw
+  )
+    ?.split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  const host = req.headers.host?.trim().toLowerCase();
+
+  if ((forwardedHost && originHost === forwardedHost) || (host && originHost === host)) {
+    return true;
+  }
+
+  return getAllowedCorsOrigins().has(originNormalized);
+}
+
 export function verifySameOriginAndCsrfHeader(req: Request): boolean {
   const requestedWith = req.headers['x-requested-with'];
   if (typeof requestedWith !== 'string' || requestedWith.toLowerCase() !== 'xmlhttprequest') {
@@ -124,24 +187,5 @@ export function verifySameOriginAndCsrfHeader(req: Request): boolean {
     return true;
   }
 
-  let originHost = '';
-  try {
-    originHost = new URL(origin).host.toLowerCase();
-  } catch {
-    return false;
-  }
-
-  const forwardedHostRaw = req.headers['x-forwarded-host'];
-  const forwardedHost = (
-    Array.isArray(forwardedHostRaw) ? forwardedHostRaw[0] : forwardedHostRaw
-  )
-    ?.split(',')[0]
-    ?.trim()
-    .toLowerCase();
-  const host = req.headers.host?.trim().toLowerCase();
-
-  return Boolean(
-    (forwardedHost && originHost === forwardedHost) ||
-      (host && originHost === host)
-  );
+  return isOriginAllowedForRequest(req, origin);
 }

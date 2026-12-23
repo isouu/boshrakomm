@@ -27,13 +27,20 @@ export interface AdminAuthStatus {
   error?: string;
 }
 
+const RAW_API_BASE = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+
+export function buildApiUrl(path: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return RAW_API_BASE ? `${RAW_API_BASE}${normalizedPath}` : normalizedPath;
+}
+
 async function adminFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set('X-Requested-With', 'XMLHttpRequest');
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(input, {
+  return fetch(buildApiUrl(input), {
     ...init,
     credentials: 'include',
     headers,
@@ -51,7 +58,7 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
     const errMsg =
       payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
         ? payload.error
-        : 'حدث خطأ أثناء الاتصال بالخادم.';
+        : `حدث خطأ أثناء الاتصال بالخادم (HTTP ${res.status}).`;
     const error = new Error(errMsg) as Error & { status?: number };
     error.status = res.status;
     throw error;
@@ -61,7 +68,7 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
 
 export const apiClient = {
   async fetchStorefront(): Promise<StorefrontPayload> {
-    const res = await fetch('/api/storefront');
+    const res = await fetch(buildApiUrl('/api/storefront'), { credentials: 'include' });
     return parseJsonOrThrow<StorefrontPayload>(res);
   },
 
@@ -74,8 +81,9 @@ export const apiClient = {
     if (clientRequestId) {
       headers['Idempotency-Key'] = clientRequestId;
     }
-    const res = await fetch('/api/orders', {
+    const res = await fetch(buildApiUrl('/api/orders'), {
       method: 'POST',
+      credentials: 'include',
       headers,
       body: JSON.stringify({ customer, items, ...(clientRequestId ? { clientRequestId } : {}) }),
     });
@@ -91,8 +99,9 @@ export const apiClient = {
     if (clientRequestId) {
       headers['Idempotency-Key'] = clientRequestId;
     }
-    const res = await fetch('/api/messages', {
+    const res = await fetch(buildApiUrl('/api/messages'), {
       method: 'POST',
+      credentials: 'include',
       headers,
       body: JSON.stringify({ ...payload, ...(clientRequestId ? { clientRequestId } : {}) }),
     });

@@ -12,7 +12,7 @@ import {
   initialProducts,
   initialSiteContent,
 } from '../data/mockData';
-import { apiClient } from '../services/apiClient';
+import { apiClient, buildApiUrl } from '../services/apiClient';
 import { storageService } from '../services/storageService';
 import {
   getEffectiveImage,
@@ -260,10 +260,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       .fetchStorefront()
       .then((data) => {
         if (!active) return;
-        if (Array.isArray(data.products) && data.products.length > 0) {
+        if (Array.isArray(data.products)) {
           setProducts(data.products);
         }
-        if (Array.isArray(data.categories) && data.categories.length > 0) {
+        if (Array.isArray(data.categories)) {
           setCategories(data.categories);
         }
         if (data.siteContent) {
@@ -271,7 +271,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       })
       .catch((err) => {
-        console.error('[BOSHRAKOM API Storefront Fallback]', err);
+        console.error('[BOSHRAKOM API /api/storefront Error]', err);
+        if (active) {
+          setToast({
+            id: String(Date.now()),
+            text:
+              err instanceof Error && err.message
+                ? `تعذّر تحميل بيانات المتجر: ${err.message}`
+                : 'تعذّر الاتصال بخادم المتجر حالياً.',
+            tone: 'rose',
+          });
+        }
       })
       .finally(() => {
         if (!active) return;
@@ -319,12 +329,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setOrders([]);
         setMessages([]);
       }
-    } catch {
+    } catch (err) {
       setIsAdminAuthenticated(false);
+      setAdminDbUnavailable(true);
+      setAdminStatusMessage(
+        err instanceof Error && err.message
+          ? `تعذّر التحقق من حالة الجلسة: ${err.message}`
+          : 'تعذّر الاتصال بخادم المصادقة (/api/auth/status).'
+      );
       setOrders([]);
       setMessages([]);
-      setAdminDbUnavailable(true);
-      setAdminStatusMessage('تعذّر التحقق من حالة حساب المدير حالياً.');
     } finally {
       setAuthChecking(false);
     }
@@ -861,7 +875,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         sseRef.current = null;
       }
 
-      const es = new EventSource('/api/admin/events', { withCredentials: true });
+      const es = new EventSource(buildApiUrl('/api/admin/events'), { withCredentials: true });
       sseRef.current = es;
 
       es.addEventListener('connected', () => {

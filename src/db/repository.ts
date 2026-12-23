@@ -73,6 +73,14 @@ const memLoginAttempts = new Map<
   { failedCount: number; firstFailedAt: Date; lockedUntil?: Date }
 >();
 
+function assertDbReadyOrDevFallback(): boolean {
+  if (db) return true;
+  if (process.env['VERCEL'] === '1' || process.env['NODE_ENV'] === 'production') {
+    throw new Error('DATABASE_URL is not configured on the server.');
+  }
+  return false;
+}
+
 function wrapDbError(context: string, error: unknown): never {
   console.error(`[DB:${context}]`, error);
   throw new Error('Database query failed. Please try again later.', { cause: error });
@@ -136,7 +144,7 @@ function mapProductRow(
 }
 
 export async function ensureVaselineRexonaDoveSeed(): Promise<void> {
-  if (!db) return;
+  if (!assertDbReadyOrDevFallback() || !db) return;
   try {
     await db
       .insert(categories)
@@ -216,7 +224,7 @@ export async function ensureVaselineRexonaDoveSeed(): Promise<void> {
 }
 
 export async function ensureVariantSchemaAndDemoSeed(): Promise<void> {
-  if (!db) return;
+  if (!assertDbReadyOrDevFallback() || !db) return;
   try {
     await ensureVaselineRexonaDoveSeed();
 
@@ -354,7 +362,7 @@ export async function ensureVariantSchemaAndDemoSeed(): Promise<void> {
 }
 
 export async function ensureWhatsappNumberUpdate(): Promise<void> {
-  if (!db) return;
+  if (!assertDbReadyOrDevFallback() || !db) return;
   const OLD_NUMBER = '213782296065';
   const NEW_NUMBER = '249964892079';
   try {
@@ -389,7 +397,7 @@ export async function ensureWhatsappNumberUpdate(): Promise<void> {
 }
 
 export async function clearAllLoginAttemptsOnce(flagId: string): Promise<void> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     memLoginAttempts.clear();
     return;
   }
@@ -416,7 +424,7 @@ export async function clearAllLoginAttemptsOnce(flagId: string): Promise<void> {
 }
 
 export async function getOrCreateUser(uid: string, email: string) {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     return {
       id: 1,
       uid,
@@ -464,7 +472,7 @@ export async function getOrCreateUser(uid: string, email: string) {
 }
 
 export async function listCategories(): Promise<Category[]> {
-  if (!db) return [...memCategories];
+  if (!assertDbReadyOrDevFallback() || !db) return [...memCategories];
   try {
     const rows = await db
       .select()
@@ -477,7 +485,7 @@ export async function listCategories(): Promise<Category[]> {
 }
 
 export async function createCategory(cat: Category): Promise<Category> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     memCategories.push(cat);
     return cat;
   }
@@ -503,7 +511,7 @@ export async function updateCategoryById(
   id: string,
   updates: Partial<Omit<Category, 'id'>>
 ): Promise<Category | null> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     const idx = memCategories.findIndex((c) => c.id === id);
     if (idx === -1) return null;
     memCategories[idx] = { ...memCategories[idx], ...updates };
@@ -528,7 +536,7 @@ export async function updateCategoryById(
 }
 
 export async function deleteCategoryById(id: string): Promise<boolean> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     const idx = memCategories.findIndex((c) => c.id === id);
     if (idx === -1) return false;
     memCategories.splice(idx, 1);
@@ -546,7 +554,7 @@ export async function deleteCategoryById(id: string): Promise<boolean> {
 }
 
 export async function listProducts(): Promise<Product[]> {
-  if (!db) return [...memProducts];
+  if (!assertDbReadyOrDevFallback() || !db) return [...memProducts];
   try {
     const rows = await db.select().from(products).orderBy(desc(products.createdAt));
     if (rows.length === 0) return [];
@@ -571,7 +579,7 @@ export async function listProducts(): Promise<Product[]> {
 }
 
 export async function createProduct(prod: Product): Promise<Product> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     memProducts.unshift(prod);
     return prod;
   }
@@ -641,7 +649,7 @@ export async function updateProductById(
   id: string,
   updates: Partial<Omit<Product, 'id'>>
 ): Promise<Product | null> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     const idx = memProducts.findIndex((p) => p.id === id);
     if (idx === -1) return null;
     memProducts[idx] = { ...memProducts[idx], ...updates };
@@ -731,7 +739,7 @@ export async function updateProductById(
 }
 
 export async function getProductWithVariantsById(id: string): Promise<Product | null> {
-  if (!db) return memProducts.find((p) => p.id === id) ?? null;
+  if (!assertDbReadyOrDevFallback() || !db) return memProducts.find((p) => p.id === id) ?? null;
   try {
     const [row] = await db.select().from(products).where(eq(products.id, id)).limit(1);
     if (!row) return null;
@@ -749,7 +757,7 @@ export async function getProductWithVariantsById(id: string): Promise<Product | 
 export async function collectAllReferencedImageUrls(
   excludeProductId?: string
 ): Promise<Set<string>> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     const urls = new Set<string>();
     for (const p of memProducts) {
       if (excludeProductId && p.id === excludeProductId) continue;
@@ -807,7 +815,7 @@ export async function collectAllReferencedImageUrls(
 }
 
 export async function deleteProductById(id: string): Promise<boolean> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     const idx = memProducts.findIndex((p) => p.id === id);
     if (idx === -1) return false;
     memProducts.splice(idx, 1);
@@ -825,7 +833,7 @@ export async function deleteProductById(id: string): Promise<boolean> {
 }
 
 export async function getSiteContent(): Promise<SiteContent | null> {
-  if (!db) return { ...memSiteContent };
+  if (!assertDbReadyOrDevFallback() || !db) return { ...memSiteContent };
   try {
     const rows = await db
       .select()
@@ -839,7 +847,7 @@ export async function getSiteContent(): Promise<SiteContent | null> {
 }
 
 export async function saveSiteContent(data: SiteContent): Promise<SiteContent> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     memSiteContent = { ...data };
     return memSiteContent;
   }
@@ -859,7 +867,7 @@ export async function saveSiteContent(data: SiteContent): Promise<SiteContent> {
 }
 
 export async function listOrders(): Promise<Order[]> {
-  if (!db) return [...memOrders];
+  if (!assertDbReadyOrDevFallback() || !db) return [...memOrders];
   try {
     const orderRows = await db.select().from(orders).orderBy(desc(orders.createdAt));
     if (orderRows.length === 0) return [];
@@ -907,7 +915,7 @@ export async function listOrders(): Promise<Order[]> {
 }
 
 export async function listCustomers() {
-  if (!db) return [...memCustomers];
+  if (!assertDbReadyOrDevFallback() || !db) return [...memCustomers];
   try {
     return await db.select().from(customers).orderBy(desc(customers.updatedAt));
   } catch (error) {
@@ -920,7 +928,7 @@ export async function createOrderFromCheckout(
   requestedItems: { productId: string; variant: string; quantity: number }[],
   clientRequestId?: string
 ): Promise<{ order: Order; deduplicated: boolean }> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     const resolvedItems: OrderItem[] = [];
     for (const item of requestedItems) {
       const prod = memProducts.find((p) => p.id === item.productId);
@@ -1212,7 +1220,7 @@ export async function updateOrderStatusById(
   id: string,
   status: OrderStatus
 ): Promise<boolean> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     const ord = memOrders.find((o) => o.id === id);
     if (!ord) return false;
     ord.status = status;
@@ -1239,7 +1247,7 @@ export async function createContactMessage(
   },
   clientRequestId?: string
 ): Promise<{ message: CustomerMessage; deduplicated: boolean }> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     const msg: CustomerMessage = {
       id: `msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       customerName: input.customerName.trim(),
@@ -1310,7 +1318,7 @@ export async function createContactMessage(
 }
 
 export async function listContactMessages(): Promise<CustomerMessage[]> {
-  if (!db) return [...memMessages];
+  if (!assertDbReadyOrDevFallback() || !db) return [...memMessages];
   try {
     const rows = await db
       .select()
@@ -1334,7 +1342,7 @@ export async function updateContactMessageStatusById(
   id: string,
   status: MessageStatus
 ): Promise<boolean> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     const m = memMessages.find((msg) => msg.id === id);
     if (!m) return false;
     m.status = status;
@@ -1359,7 +1367,7 @@ export async function seedDatabase(
   seedSiteContent: SiteContent,
   forceReset = false
 ) {
-  if (!db) return;
+  if (!assertDbReadyOrDevFallback() || !db) return;
   try {
     if (forceReset) {
       await db.delete(orderItems);
@@ -1496,7 +1504,7 @@ export async function seedDatabase(
 }
 
 export async function getPrimaryAdminCredential() {
-  if (!db) return memAdminCredential;
+  if (!assertDbReadyOrDevFallback() || !db) return memAdminCredential;
   try {
     const rows = await db
       .select()
@@ -1510,7 +1518,7 @@ export async function getPrimaryAdminCredential() {
 }
 
 export async function bootstrapPrimaryAdminCredential(passwordHash: string): Promise<boolean> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     if (memAdminCredential) return false;
     memAdminCredential = {
       id: PRIMARY_ADMIN_ID,
@@ -1540,7 +1548,7 @@ export async function bootstrapPrimaryAdminCredential(passwordHash: string): Pro
 }
 
 export async function rotatePrimaryAdminPassword(newPasswordHash: string): Promise<boolean> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     if (!memAdminCredential) return false;
     memAdminCredential.passwordHash = newPasswordHash;
     memAdminCredential.tokenVersion += 1;
@@ -1576,7 +1584,7 @@ export async function createAdminSession(
   tokenHash: string,
   expiresAt: Date
 ): Promise<void> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     memSessions.set(tokenHash, { credentialId, role: 'admin', tokenVersion, expiresAt });
     return;
   }
@@ -1599,7 +1607,7 @@ export async function findValidAdminSession(tokenHash: string): Promise<{
   role: string;
   tokenVersion: number;
 } | null> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     const session = memSessions.get(tokenHash);
     if (!session || session.expiresAt.getTime() <= Date.now()) return null;
     if (session.role !== 'admin') return null;
@@ -1646,7 +1654,7 @@ export async function findValidAdminSession(tokenHash: string): Promise<{
 }
 
 export async function deleteAdminSession(tokenHash: string): Promise<void> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     memSessions.delete(tokenHash);
     return;
   }
@@ -1662,7 +1670,7 @@ export async function getLoginAttemptStatus(ipKey: string): Promise<{
   retryAfterSeconds: number;
   failedCount: number;
 }> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     const attempt = memLoginAttempts.get(ipKey);
     if (!attempt) return { locked: false, retryAfterSeconds: 0, failedCount: 0 };
     const nowMs = Date.now();
@@ -1716,7 +1724,7 @@ export async function recordFailedLoginAttempt(ipKey: string): Promise<{
   retryAfterSeconds: number;
   failedCount: number;
 }> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     const now = new Date();
     const existing = memLoginAttempts.get(ipKey);
     const withinWindow = existing && now.getTime() - existing.firstFailedAt.getTime() <= LOGIN_WINDOW_MS;
@@ -1778,7 +1786,7 @@ export async function recordFailedLoginAttempt(ipKey: string): Promise<{
 }
 
 export async function resetLoginAttempts(ipKey: string): Promise<void> {
-  if (!db) {
+  if (!assertDbReadyOrDevFallback() || !db) {
     memLoginAttempts.delete(ipKey);
     return;
   }
