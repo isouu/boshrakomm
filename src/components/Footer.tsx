@@ -29,7 +29,7 @@ export function Footer() {
               <BrandLogo brandName={siteContent.brandName} size="lg" align="start" tone="light" />
             </button>
             <p className="max-w-xs text-sm leading-relaxed text-white/75">
-              متجر عطور ومستحضرات تجميل في السودان، بتجربة تسوق بسيطة وسريعة ومناسبة للهاتف.
+              متجر عطور ومستحضرات تجميل في السودان، بتجربة تسوق بسيطة وسريعة.
             </p>
             <a
               href={whatsappLink}
