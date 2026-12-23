@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Minus, Plus, ShoppingBag, Trash2, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatPrice } from '../utils/format';
+import { getEffectiveImage, getEffectiveUnitPrice } from '../utils/variants';
 import { SafeImage } from './SafeImage';
 
 export function CartDrawer() {
@@ -74,7 +75,7 @@ export function CartDrawer() {
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-4 py-4 smooth-scroll sm:px-5">
+          <div className="flex-1 overflow-y-auto px-4 py-4 smooth-scroll scroll-contain-y sm:px-5">
             {cart.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-4 py-10 text-center">
                 <div className="flex h-14 w-14 items-center justify-center rounded-full border border-[#EAEAEA] bg-white text-[#C5A059]">
@@ -104,6 +105,8 @@ export function CartDrawer() {
                   if (!product) return null;
                   const key = `${item.productId}::${item.variant}`;
                   const isRemoving = Boolean(removingKeys[key]);
+                  const unitPrice = getEffectiveUnitPrice(product, item.variant);
+                  const itemImage = getEffectiveImage(product, item.variant);
                   return (
                     <li
                       key={`${item.productId}-${item.variant}`}
@@ -111,8 +114,8 @@ export function CartDrawer() {
                     >
                       <div className="h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-[#FAF8F9]">
                         <SafeImage
-                          src={product.image}
-                          alt={product.name}
+                          src={itemImage}
+                          alt={`${product.name} - ${item.variant}`}
                           className="h-full w-full object-cover"
                         />
                       </div>
@@ -170,7 +173,7 @@ export function CartDrawer() {
                             </button>
                           </div>
                           <span className="text-sm font-semibold text-[#29182B] tabular-nums whitespace-nowrap">
-                            {formatPrice(product.price * item.quantity, siteContent.currency)}
+                            {formatPrice(unitPrice * item.quantity, siteContent.currency)}
                           </span>
                         </div>
                       </div>

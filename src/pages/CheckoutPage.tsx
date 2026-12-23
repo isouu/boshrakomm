@@ -5,6 +5,7 @@ import { STORE_CONFIG, isValidWhatsAppNumber } from '../config/store';
 import { useStore } from '../context/StoreContext';
 import type { Order } from '../types/store';
 import { buildWhatsAppUrl, formatPrice } from '../utils/format';
+import { getEffectiveImage, getEffectiveUnitPrice } from '../utils/variants';
 
 export function CheckoutPage() {
   const {
@@ -80,7 +81,7 @@ export function CheckoutPage() {
           productName: p.name,
           variant: item.variant,
           quantity: item.quantity,
-          price: p.price,
+          price: getEffectiveUnitPrice(p, item.variant),
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -443,6 +444,8 @@ export function CheckoutPage() {
               {cart.map((item) => {
                 const product = getProductById(item.productId);
                 if (!product) return null;
+                const unitPrice = getEffectiveUnitPrice(product, item.variant);
+                const itemImage = getEffectiveImage(product, item.variant);
                 return (
                   <li
                     key={`${item.productId}-${item.variant}`}
@@ -450,8 +453,8 @@ export function CheckoutPage() {
                   >
                     <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg bg-white">
                       <SafeImage
-                        src={product.image}
-                        alt={product.name}
+                        src={itemImage}
+                        alt={`${product.name} - ${item.variant}`}
                         className="h-full w-full object-cover"
                       />
                     </div>
@@ -464,7 +467,7 @@ export function CheckoutPage() {
                       </p>
                     </div>
                     <span className="text-base font-semibold text-[#29182B] tabular-nums whitespace-nowrap">
-                      {formatPrice(product.price * item.quantity, siteContent.currency)}
+                      {formatPrice(unitPrice * item.quantity, siteContent.currency)}
                     </span>
                   </li>
                 );

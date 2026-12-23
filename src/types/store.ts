@@ -1,4 +1,4 @@
-export type OrderStatus = 'new' | 'processing' | 'shipped' | 'completed' | 'cancelled';
+export type OrderStatus = 'new' | 'confirmed' | 'processing' | 'shipped' | 'completed' | 'cancelled';
 
 export type PaymentMethod = 'cod' | 'bankak';
 
@@ -9,6 +9,15 @@ export interface Category {
   slug: string;
   description: string;
   image: string;
+}
+
+export interface ProductVariant {
+  id: string;
+  name: string;
+  image: string;
+  stock: number;
+  price?: number;
+  sortOrder?: number;
 }
 
 export interface Product {
@@ -23,10 +32,12 @@ export interface Product {
   brand: string;
   image: string;
   variants: string[];
+  variantOptions?: ProductVariant[];
   inStock: boolean;
   isBestSeller: boolean;
   isNew: boolean;
   isFeatured: boolean;
+  isDemo?: boolean;
   notes?: string[];
   createdAt: string;
 }

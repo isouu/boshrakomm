@@ -3,6 +3,13 @@ import { Heart, ShoppingBag } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { Product } from '../types/store';
 import { formatPrice } from '../utils/format';
+import {
+  getFirstAvailableVariantName,
+  getPriceRange,
+  getVariantOptions,
+  hasRichVariants,
+  isProductOrderable,
+} from '../utils/variants';
 import { SafeImage } from './SafeImage';
 
 interface ProductCardProps {
@@ -13,7 +20,15 @@ export function ProductCard({ product }: ProductCardProps) {
   const { navigate, addToCart, orderNow, toggleWishlist, isInWishlist, siteContent } = useStore();
   const saved = isInWishlist(product.id);
   const [heartPulse, setHeartPulse] = useState(false);
-  const hasDiscount = Boolean(product.originalPrice && product.originalPrice > product.price);
+  const isRich = hasRichVariants(product);
+  const variantOptions = getVariantOptions(product);
+  const orderable = isProductOrderable(product);
+  const priceRange = getPriceRange(product);
+  const hasPriceSpread = isRich && priceRange.max > priceRange.min;
+  const defaultVariant = getFirstAvailableVariantName(product);
+  const hasDiscount = Boolean(
+    !isRich && product.originalPrice && product.originalPrice > product.price
+  );
 
   const handleToggleWishlist = () => {
     const willSave = !saved;
@@ -44,7 +59,7 @@ export function ProductCard({ product }: ProductCardProps) {
           />
         </button>
 
-        {!product.inStock && (
+        {!orderable && (
           <span className="pointer-events-none absolute top-2 right-2 rounded bg-white px-2 py-0.5 text-xs font-semibold text-[#595456]">
             غير متوفر
           </span>
@@ -80,7 +95,9 @@ export function ProductCard({ product }: ProductCardProps) {
 
         <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 sm:mt-2">
           <span className="text-[14px] font-bold text-[#29182B] tabular-nums sm:text-base">
-            {formatPrice(product.price, siteContent.currency)}
+            {hasPriceSpread
+              ? `${formatPrice(priceRange.min, siteContent.currency)} – ${formatPrice(priceRange.max, siteContent.currency)}`
+              : formatPrice(product.price, siteContent.currency)}
           </span>
           {hasDiscount && product.originalPrice && (
             <span className="text-[11px] text-[#595456] line-through tabular-nums sm:text-sm">
@@ -88,28 +105,39 @@ export function ProductCard({ product }: ProductCardProps) {
             </span>
           )}
         </div>
+        {isRich && (
+          <p className="mt-1 text-[11px] text-[#595456] tabular-nums">
+            {variantOptions.length} خيارات متاحة
+          </p>
+        )}
 
         {/* Action Buttons — Primary & Secondary, 44px minimum touch height */}
         <div className="mt-auto flex flex-col gap-2 pt-3">
           <button
             type="button"
-            disabled={!product.inStock}
-            onClick={() => orderNow(product, product.variants?.[0] || 'قياسي', 1)}
+            disabled={!orderable}
+            onClick={() =>
+              isRich
+                ? navigate({ name: 'product', slug: product.slug })
+                : orderNow(product, defaultVariant, 1)
+            }
             className={`inline-flex h-11 w-full min-w-0 items-center justify-center overflow-hidden rounded-lg px-2 text-[13px] font-semibold leading-none transition-colors duration-200 sm:px-3 sm:text-[15px] whitespace-nowrap ${
-              product.inStock
+              orderable
                 ? 'bg-[#29182B] text-white hover:bg-[#3C253F]'
                 : 'cursor-not-allowed bg-[#FFFFFF] text-[#595456]'
             }`}
           >
-            <span className="truncate">{product.inStock ? 'اطلب الآن' : 'غير متوفر'}</span>
+            <span className="truncate">
+              {orderable ? (isRich ? 'اختر الرائحة' : 'اطلب الآن') : 'غير متوفر'}
+            </span>
           </button>
 
           <button
             type="button"
-            disabled={!product.inStock}
-            onClick={() => addToCart(product, product.variants?.[0] || 'قياسي', 1, false)}
+            disabled={!orderable}
+            onClick={() => addToCart(product, defaultVariant, 1, false)}
             className={`inline-flex h-11 w-full min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-lg border px-1.5 text-[13px] font-medium leading-none transition-colors duration-200 sm:px-3 sm:text-sm whitespace-nowrap ${
-              product.inStock
+              orderable
                 ? 'border-[#D4D1D2] bg-white text-[#29182B] hover:border-[#29182B] hover:bg-[#FFFFFF]'
                 : 'cursor-not-allowed border-[#E5E5E5] bg-[#FFFFFF] text-[#595456]'
             }`}

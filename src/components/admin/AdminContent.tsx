@@ -1,12 +1,29 @@
 import React, { useEffect, useState } from 'react';
-import { RotateCcw, Upload } from 'lucide-react';
+import { Lock, RotateCcw, Upload } from 'lucide-react';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { SafeImage } from '../SafeImage';
 import { useStore } from '../../context/StoreContext';
+import { apiClient } from '../../services/apiClient';
 
-export function AdminContent() {
-  const { siteContent, updateSiteContent, products, updateProduct, resetDemoData } = useStore();
+interface AdminContentProps {
+  onOpenSecurity?: () => void;
+}
+
+export function AdminContent({ onOpenSecurity }: AdminContentProps) {
+  const {
+    siteContent,
+    updateSiteContent,
+    products,
+    updateProduct,
+    resetDemoData,
+    showToast,
+  } = useStore();
   const [draft, setDraft] = useState(siteContent);
   const [brandsText, setBrandsText] = useState(siteContent.featuredBrands.join('، '));
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [heroUploading, setHeroUploading] = useState(false);
+  const [heroUploadError, setHeroUploadError] = useState('');
+  const [heroPublicId, setHeroPublicId] = useState('');
 
   useEffect(() => {
     setDraft(siteContent);
@@ -15,11 +32,43 @@ export function AdminContent() {
 
   const handleHeroImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !file.type.startsWith('image/')) return;
+    e.target.value = '';
+    if (!file) return;
+    setHeroUploadError('');
+    setHeroPublicId('');
+    if (!file.type.startsWith('image/')) {
+      const msg = 'يرجى اختيار ملف صورة صالح (JPG, PNG, WEBP, GIF, AVIF).';
+      setHeroUploadError(msg);
+      showToast(msg, 'rose');
+      return;
+    }
+    if (file.size > 7 * 1024 * 1024) {
+      const msg = 'حجم الصورة يتجاوز الحد المسموح به (7 ميجابايت).';
+      setHeroUploadError(msg);
+      showToast(msg, 'rose');
+      return;
+    }
     const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setDraft((prev) => ({ ...prev, heroImage: reader.result as string }));
+    reader.onload = async () => {
+      if (typeof reader.result !== 'string') return;
+      const dataUrl = reader.result;
+      setHeroUploading(true);
+      try {
+        const uploaded = await apiClient.uploadImage(dataUrl, 'boshrakom/hero');
+        const kb = Math.max(1, Math.round((uploaded.sizeBytes || 0) / 1024));
+        const dims = uploaded.width && uploaded.height ? `${uploaded.width}×${uploaded.height}` : '';
+        setDraft((prev) => ({ ...prev, heroImage: uploaded.url }));
+        setHeroPublicId(
+          `WebP${dims ? ` · ${dims}` : ''} · ${kb} KB · Cloudinary · ${uploaded.publicId}`
+        );
+        showToast('تم تحويل صورة الواجهة إلى WebP ورفعها إلى Cloudinary بنجاح', 'gold');
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'تعذّر تحويل أو رفع الصورة حالياً.';
+        setHeroUploadError(msg);
+        showToast(msg, 'rose');
+      } finally {
+        setHeroUploading(false);
       }
     };
     reader.readAsDataURL(file);
@@ -45,9 +94,7 @@ export function AdminContent() {
         </div>
         <button
           type="button"
-          onClick={() => {
-            resetDemoData();
-          }}
+          onClick={() => setConfirmResetOpen(true)}
           className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#EAEAEA] bg-white px-4 text-xs font-medium text-[#595456] hover:border-[#9E4554] hover:text-[#9E4554]"
         >
           <RotateCcw className="h-3.5 w-3.5" />
@@ -111,10 +158,29 @@ export function AdminContent() {
               </div>
               <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-[#EAEAEA] bg-[#FFFFFF] px-4 text-xs font-medium text-[#29182B] hover:border-[#C5A059]">
                 <Upload className="h-3.5 w-3.5 text-[#C5A059]" />
-                <span>تغيير الصورة</span>
-                <input type="file" accept="image/*" onChange={handleHeroImageUpload} className="hidden" />
+                <span>{heroUploading ? 'جاري الرفع...' : 'تغيير الصورة'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={heroUploading}
+                  onChange={handleHeroImageUpload}
+                  className="hidden"
+                />
               </label>
             </div>
+            {heroUploadError && (
+              <p
+                role="alert"
+                className="mt-2 rounded-lg border border-[#F0DFE3] bg-[#FDF7F8] px-3 py-2 text-xs font-medium text-[#8F3D4B]"
+              >
+                فشل رفع الصورة: {heroUploadError}
+              </p>
+            )}
+            {heroPublicId && !heroUploadError && (
+              <p className="mt-2 text-[11px] font-medium text-[#2E6A4A]" dir="ltr">
+                {heroPublicId}
+              </p>
+            )}
           </div>
         </section>
 
@@ -223,6 +289,43 @@ export function AdminContent() {
           ))}
         </div>
       </section>
+
+      {/* Security Settings Link */}
+      {onOpenSecurity && (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#EAEAEA] bg-white p-6">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#EAEAEA] bg-white text-[#C5A059]">
+              <Lock className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold text-[#29182B]">الأمان وتغيير كلمة المرور</h3>
+              <p className="text-xs text-[#595456]">
+                حدّث كلمة مرور المدير وأدر حماية الجلسات من قسم الأمان.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenSecurity}
+            className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#EAEAEA] bg-white px-5 text-xs font-semibold text-[#29182B] hover:border-[#C5A059]"
+          >
+            <span>فتح إعدادات الأمان</span>
+          </button>
+        </section>
+      )}
+
+      <ConfirmDialog
+        open={confirmResetOpen}
+        title="تأكيد استعادة البيانات الافتراضية"
+        description="سيؤدي هذا الإجراء إلى حذف جميع التعديلات والمنتجات والتصنيفات والطلبات المضافة محلياً واستعادة البيانات الافتراضية. هل تريد المتابعة؟"
+        confirmLabel="نعم، استعادة البيانات"
+        cancelLabel="إلغاء"
+        onCancel={() => setConfirmResetOpen(false)}
+        onConfirm={() => {
+          resetDemoData();
+          setConfirmResetOpen(false);
+        }}
+      />
     </div>
   );
 }

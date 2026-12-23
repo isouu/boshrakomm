@@ -86,9 +86,14 @@
 .smooth-scroll {
   scroll-behavior: smooth;
   -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
   scrollbar-width: thin;
   scrollbar-color: #c5a059 transparent;
+}
+
+.scroll-contain-y {
+  overscroll-behavior-y: contain;
 }
 
 .smooth-scroll::-webkit-scrollbar {

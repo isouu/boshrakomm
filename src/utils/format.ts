@@ -53,10 +53,56 @@ export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
   bankak: 'تحويل بنكك',
 };
 
-export const ORDER_STATUS_META: Record<OrderStatus, { label: string; colorClass: string }> = {
-  new: { label: 'جديد', colorClass: 'text-[#29182B]' },
-  processing: { label: 'قيد التجهيز', colorClass: 'text-[#29182B]' },
-  shipped: { label: 'تم الشحن', colorClass: 'text-[#4C4278]' },
-  completed: { label: 'مكتمل', colorClass: 'text-[#2E6A4A]' },
-  cancelled: { label: 'ملغي', colorClass: 'text-[#9E4554]' },
+export const ORDER_STATUS_META: Record<
+  OrderStatus,
+  {
+    label: string;
+    colorClass: string;
+    badgeClass: string;
+    dotClass: string;
+    accentBgClass: string;
+  }
+> = {
+  new: {
+    label: 'جديد',
+    colorClass: 'text-[#2563EB]',
+    badgeClass: 'border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB]',
+    dotClass: 'bg-[#2563EB]',
+    accentBgClass: 'bg-[#EFF6FF]',
+  },
+  confirmed: {
+    label: 'مؤكد',
+    colorClass: 'text-[#4F46E5]',
+    badgeClass: 'border-[#C7D2FE] bg-[#EEF2FF] text-[#4F46E5]',
+    dotClass: 'bg-[#4F46E5]',
+    accentBgClass: 'bg-[#EEF2FF]',
+  },
+  processing: {
+    label: 'قيد التجهيز',
+    colorClass: 'text-[#7C3AED]',
+    badgeClass: 'border-[#DDD6FE] bg-[#F5F3FF] text-[#7C3AED]',
+    dotClass: 'bg-[#7C3AED]',
+    accentBgClass: 'bg-[#F5F3FF]',
+  },
+  shipped: {
+    label: 'تم الشحن',
+    colorClass: 'text-[#0891B2]',
+    badgeClass: 'border-[#A5F3FC] bg-[#ECFEFF] text-[#0891B2]',
+    dotClass: 'bg-[#0891B2]',
+    accentBgClass: 'bg-[#ECFEFF]',
+  },
+  completed: {
+    label: 'تم التوصيل',
+    colorClass: 'text-[#16A34A]',
+    badgeClass: 'border-[#BBF7D0] bg-[#F0FDF4] text-[#16A34A]',
+    dotClass: 'bg-[#16A34A]',
+    accentBgClass: 'bg-[#F0FDF4]',
+  },
+  cancelled: {
+    label: 'ملغي',
+    colorClass: 'text-[#DC2626]',
+    badgeClass: 'border-[#FECACA] bg-[#FEF2F2] text-[#DC2626]',
+    dotClass: 'bg-[#DC2626]',
+    accentBgClass: 'bg-[#FEF2F2]',
+  },
 };

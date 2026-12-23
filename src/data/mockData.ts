@@ -1,4 +1,5 @@
 import { STORE_CONFIG } from '../config/store';
+import { demoDoveProduct } from './demoProduct';
 import type { Category, FaqItem, Order, Product, SiteContent } from '../types/store';
 
 export const HERO_IMAGE = '/src/assets/images/hero_boshrakom_luxury_1797946538402.jpg';
@@ -200,6 +201,7 @@ export const initialProducts: Product[] = [
     notes: ['كريم الحرير 50 مل', 'إكسير الذهب 30 مل'],
     createdAt: '2026-11-28',
   },
+  demoDoveProduct,
 ];
 
 export const initialOrders: Order[] = [

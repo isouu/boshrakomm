@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { SafeImage } from '../SafeImage';
 import { useStore } from '../../context/StoreContext';
+import { apiClient } from '../../services/apiClient';
 import { IMG_ROSE } from '../../data/mockData';
 import type { Category } from '../../types/store';
 import { createSlug } from '../../utils/format';
@@ -16,6 +18,10 @@ export function AdminCategories() {
   const [englishName, setEnglishName] = useState('');
   const [description, setDescription] = useState('');
   const [image, setImage] = useState(IMG_ROSE);
+  const [pendingDelete, setPendingDelete] = useState<{ category: Category; productCount: number } | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+  const [uploadPublicId, setUploadPublicId] = useState('');
 
   const openCreate = () => {
     setEditingId(null);
@@ -23,6 +29,8 @@ export function AdminCategories() {
     setEnglishName('');
     setDescription('');
     setImage(IMG_ROSE);
+    setUploadError('');
+    setUploadPublicId('');
     setFormOpen(true);
   };
 
@@ -32,15 +40,51 @@ export function AdminCategories() {
     setEnglishName(cat.englishName);
     setDescription(cat.description);
     setImage(cat.image);
+    setUploadError('');
+    setUploadPublicId('');
     setFormOpen(true);
   };
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !file.type.startsWith('image/')) return;
+    e.target.value = '';
+    if (!file) return;
+    setUploadError('');
+    setUploadPublicId('');
+    if (!file.type.startsWith('image/')) {
+      const msg = 'يرجى اختيار ملف صورة صالح (JPG, PNG, WEBP, GIF, AVIF).';
+      setUploadError(msg);
+      showToast(msg, 'rose');
+      return;
+    }
+    if (file.size > 7 * 1024 * 1024) {
+      const msg = 'حجم الصورة يتجاوز الحد المسموح به (7 ميجابايت).';
+      setUploadError(msg);
+      showToast(msg, 'rose');
+      return;
+    }
     const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') setImage(reader.result);
+    reader.onload = async () => {
+      if (typeof reader.result !== 'string') return;
+      const dataUrl = reader.result;
+      setUploadingImage(true);
+      try {
+        const uploaded = await apiClient.uploadImage(dataUrl, 'boshrakom/categories');
+        const kb = Math.max(1, Math.round((uploaded.sizeBytes || 0) / 1024));
+        const dims = uploaded.width && uploaded.height ? `${uploaded.width}×${uploaded.height}` : '';
+        setImage(uploaded.url);
+        setUploadPublicId(
+          `WebP${dims ? ` · ${dims}` : ''} · ${kb} KB · Cloudinary · ${uploaded.publicId}`
+        );
+        showToast('تم تحويل صورة التصنيف إلى WebP ورفعها إلى Cloudinary بنجاح', 'gold');
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'تعذّر تحويل أو رفع الصورة حالياً.';
+        setUploadError(msg);
+        showToast(msg, 'rose');
+      } finally {
+        setUploadingImage(false);
+      }
     };
     reader.readAsDataURL(file);
   };
@@ -127,22 +171,44 @@ export function AdminCategories() {
               className="mt-1.5 h-10 w-full rounded-lg border border-[#EAEAEA] bg-white px-3 text-sm focus:border-[#C5A059] focus:outline-none"
             />
           </label>
-          <div className="flex items-center gap-3">
-            <div className="h-14 w-16 overflow-hidden rounded-lg border border-[#EAEAEA] bg-white">
-              <SafeImage src={image} alt="صورة التصنيف" className="h-full w-full object-cover" />
+          <div>
+            <div className="flex items-center gap-3">
+              <div className="h-14 w-16 overflow-hidden rounded-lg border border-[#EAEAEA] bg-white">
+                <SafeImage src={image} alt="صورة التصنيف" className="h-full w-full object-cover" />
+              </div>
+              <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-[#EAEAEA] bg-white px-4 text-xs font-medium text-[#29182B] hover:border-[#C5A059]">
+                <Upload className="h-3.5 w-3.5 text-[#C5A059]" />
+                <span>{uploadingImage ? 'جاري الرفع...' : 'رفع صورة'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={uploadingImage}
+                  onChange={handleImageUpload}
+                  className="hidden"
+                />
+              </label>
             </div>
-            <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-[#EAEAEA] bg-white px-4 text-xs font-medium text-[#29182B] hover:border-[#C5A059]">
-              <Upload className="h-3.5 w-3.5 text-[#C5A059]" />
-              <span>رفع صورة</span>
-              <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
-            </label>
+            {uploadError && (
+              <p
+                role="alert"
+                className="mt-2 rounded-lg border border-[#F0DFE3] bg-[#FDF7F8] px-3 py-2 text-xs font-medium text-[#8F3D4B]"
+              >
+                فشل رفع الصورة: {uploadError}
+              </p>
+            )}
+            {uploadPublicId && !uploadError && (
+              <p className="mt-2 text-[11px] font-medium text-[#2E6A4A]" dir="ltr">
+                {uploadPublicId}
+              </p>
+            )}
           </div>
           <div className="flex items-center gap-3 pt-2">
             <button
               type="submit"
-              className="rounded-lg bg-[#29182B] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#3C253F]"
+              disabled={uploadingImage}
+              className="rounded-lg bg-[#29182B] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#3C253F] disabled:opacity-60"
             >
-              {editingId ? 'حفظ التعديلات' : 'إضافة التصنيف'}
+              {uploadingImage ? 'جاري الرفع...' : editingId ? 'حفظ التعديلات' : 'إضافة التصنيف'}
             </button>
             <button
               type="button"
@@ -184,7 +250,7 @@ export function AdminCategories() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => deleteCategory(cat.id)}
+                  onClick={() => setPendingDelete({ category: cat, productCount: count })}
                   aria-label={`حذف ${cat.name}`}
                   className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#595456] hover:bg-[#FFFFFF] hover:text-[#9E4554]"
                 >
@@ -195,6 +261,27 @@ export function AdminCategories() {
           );
         })}
       </div>
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="تأكيد حذف التصنيف"
+        description={
+          pendingDelete
+            ? pendingDelete.productCount > 0
+              ? `هل أنت متأكد من حذف تصنيف «${pendingDelete.category.name}»؟ يوجد ${pendingDelete.productCount} منتج مرتبط بهذا التصنيف. لا يمكن التراجع عن هذا الإجراء.`
+              : `هل أنت متأكد من حذف تصنيف «${pendingDelete.category.name}»؟ لا يمكن التراجع عن هذا الإجراء.`
+            : ''
+        }
+        confirmLabel="نعم، حذف التصنيف"
+        cancelLabel="إلغاء"
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (pendingDelete) {
+            deleteCategory(pendingDelete.category.id);
+            setPendingDelete(null);
+          }
+        }}
+      />
     </div>
   );
 }

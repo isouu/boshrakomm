@@ -15,8 +15,8 @@ export const STORE_CONFIG = {
     encodeURIComponent('أمدرمان، الإسكان، الحارة 72، السودان'),
   workingHours: 'صباحاً من 7 إلى 10، ومساءً من 5 إلى 10',
   email: 'bshryth612@gmail.com',
-  // رقم واتساب للطلبات (+213 782 29 60 65)
-  whatsappOrdersNumber: '213782296065',
+  // رقم واتساب للطلبات (+249 964 892 079)
+  whatsappOrdersNumber: '249964892079',
   socialLinks: [
     {
       id: 'facebook',

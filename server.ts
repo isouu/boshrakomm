@@ -1,0 +1,1009 @@
+import 'dotenv/config';
+import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  initialCategories,
+  initialOrders,
+  initialProducts,
+  initialSiteContent,
+} from './src/data/mockData.ts';
+import {
+  bootstrapPrimaryAdminCredential,
+  clearAllLoginAttemptsOnce,
+  createAdminSession,
+  createCategory,
+  createOrderFromCheckout,
+  createProduct,
+  deleteAdminSession,
+  deleteCategoryById,
+  deleteProductById,
+  ensureVariantSchemaAndDemoSeed,
+  ensureWhatsappNumberUpdate,
+  findValidAdminSession,
+  getLoginAttemptStatus,
+  getPrimaryAdminCredential,
+  getSiteContent,
+  listCategories,
+  listCustomers,
+  listOrders,
+  listProducts,
+  recordFailedLoginAttempt,
+  resetLoginAttempts,
+  rotatePrimaryAdminPassword,
+  saveSiteContent,
+  seedDatabase,
+  updateCategoryById,
+  updateOrderStatusById,
+  updateProductById,
+} from './src/db/repository.ts';
+import {
+  clearAdminSessionCookie,
+  generateSessionToken,
+  getAdminSessionCookie,
+  getProgressiveDelayMs,
+  hashClientIp,
+  hashOpaqueToken,
+  hashPassword,
+  SESSION_TTL_MS,
+  setAdminSessionCookie,
+  sleep,
+  validateStrongPassword,
+  verifyPassword,
+} from './src/lib/adminAuth.ts';
+import {
+  extractSafeCloudinaryError,
+  getMissingCloudinaryVars,
+  isCloudinaryConfigured,
+  uploadWebpBufferToCloudinary,
+  verifyCloudinaryConnection,
+} from './src/lib/cloudinary.ts';
+import { convertImageDataUrlToWebp } from './src/lib/imageProcessor.ts';
+import {
+  requireAdminSession,
+  requireCsrfProtection,
+  type AuthRequest,
+} from './src/middleware/auth.ts';
+import type { Category, OrderStatus, Product, ProductVariant, SiteContent } from './src/types/store.ts';
+import { createSlug } from './src/utils/format.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const VALID_ORDER_STATUSES = new Set<OrderStatus>([
+  'new',
+  'confirmed',
+  'processing',
+  'shipped',
+  'completed',
+  'cancelled',
+]);
+
+let initialSeedPromise: Promise<void> | null = null;
+async function ensureSeededOnce(): Promise<void> {
+  if (!initialSeedPromise) {
+    initialSeedPromise = (async () => {
+      await seedDatabase(
+        initialCategories,
+        initialProducts,
+        initialOrders,
+        initialSiteContent,
+        false
+      );
+      await ensureVariantSchemaAndDemoSeed();
+      await ensureWhatsappNumberUpdate();
+      await clearAllLoginAttemptsOnce('admin_attempts_reset_20261223_v1');
+    })().catch((err) => {
+      initialSeedPromise = null;
+      throw err;
+    });
+  }
+  await initialSeedPromise;
+}
+
+function isSafeImageUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('/')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeVariantOptions(
+  raw: unknown,
+  fallbackImage: string,
+  productIdHint: string
+): { variants: ProductVariant[]; error?: string } {
+  if (raw === undefined || raw === null) return { variants: [] };
+  if (!Array.isArray(raw)) {
+    return { variants: [], error: 'قائمة المتغيرات غير صالحة.' };
+  }
+  const seenNames = new Set<string>();
+  const clean: ProductVariant[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    if (!name) {
+      return { variants: [], error: 'يجب إدخال اسم لكل متغير (رائحة / خيار).' };
+    }
+    const lowerName = name.toLowerCase();
+    if (seenNames.has(lowerName)) {
+      return { variants: [], error: `تم تكرار اسم المتغير «${name}».` };
+    }
+    seenNames.add(lowerName);
+
+    const imageRaw = typeof obj.image === 'string' ? obj.image.trim() : '';
+    const image = imageRaw || fallbackImage;
+    if (!isSafeImageUrl(image)) {
+      return { variants: [], error: `رابط صورة المتغير «${name}» غير صالح.` };
+    }
+
+    const stockNum = Number(obj.stock);
+    if (!Number.isFinite(stockNum) || stockNum < 0) {
+      return { variants: [], error: `كمية المخزون للمتغير «${name}» غير صالحة.` };
+    }
+
+    let price: number | undefined;
+    if (obj.price !== undefined && obj.price !== null && obj.price !== '') {
+      const priceNum = Number(obj.price);
+      if (!Number.isFinite(priceNum) || priceNum <= 0) {
+        return { variants: [], error: `سعر المتغير «${name}» يجب أن يكون أكبر من صفر.` };
+      }
+      price = priceNum;
+    }
+
+    const rawId = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : '';
+    clean.push({
+      id: rawId || `var-${productIdHint}-${i}-${Date.now().toString(36)}`,
+      name,
+      image,
+      stock: Math.floor(stockNum),
+      ...(price !== undefined ? { price } : {}),
+      sortOrder: i,
+    });
+  }
+  return { variants: clean };
+}
+
+let envAdminBootstrapPromise: Promise<void> | null = null;
+async function ensureEnvAdminBootstrapped(): Promise<void> {
+  const initialEnvPassword = process.env['ADMIN_INITIAL_PASSWORD']?.trim();
+  if (!initialEnvPassword) return;
+  if (!envAdminBootstrapPromise) {
+    envAdminBootstrapPromise = (async () => {
+      const existing = await getPrimaryAdminCredential();
+      if (existing) return;
+      const hash = await hashPassword(initialEnvPassword);
+      await bootstrapPrimaryAdminCredential(hash);
+    })().catch((err) => {
+      envAdminBootstrapPromise = null;
+      throw err;
+    });
+  }
+  await envAdminBootstrapPromise;
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  const port = Number(process.env['PORT']) || 3000;
+
+  // Baseline security headers (avoid X-Frame-Options because preview runs in an iframe)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  // Higher limit strictly for authenticated image uploads (converted to WebP server-side)
+  app.use('/api/uploads/cloudinary', express.json({ limit: '12mb' }));
+  app.use('/api/uploads/image', express.json({ limit: '12mb' }));
+  app.use(express.json({ limit: '1mb' }));
+
+  // Lightweight health check for Cloud Run / proxy diagnostics (no secrets exposed)
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      databaseConfigured: Boolean(process.env['DATABASE_URL']?.trim() || process.env['SQL_HOST']?.trim()),
+      usingNeonUrl: Boolean(process.env['DATABASE_URL']?.trim()),
+      cloudinaryConfigured: isCloudinaryConfigured(),
+      uptimeSeconds: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Public Storefront Read (products, categories, site content only — no PII/orders)
+  app.get('/api/storefront', async (_req, res) => {
+    try {
+      await ensureSeededOnce();
+      const [dbProducts, dbCategories, dbContent] = await Promise.all([
+        listProducts(),
+        listCategories(),
+        getSiteContent(),
+      ]);
+      res.json({
+        products: dbProducts,
+        categories: dbCategories,
+        siteContent: dbContent ?? initialSiteContent,
+        cloudinaryEnabled: isCloudinaryConfigured(),
+      });
+    } catch (error) {
+      console.error('[API /api/storefront]', error);
+      res.status(500).json({ error: 'تعذّر تحميل بيانات المتجر حالياً.' });
+    }
+  });
+
+  // Public Customer Checkout — persists customer & order with server-calculated prices
+  app.post('/api/orders', async (req, res) => {
+    try {
+      await ensureSeededOnce();
+      const body = req.body as {
+        customer?: Record<string, unknown>;
+        items?: Array<{ productId?: unknown; variant?: unknown; quantity?: unknown }>;
+      };
+      const rawCustomer = body?.customer;
+      const rawItems = body?.items;
+
+      if (!rawCustomer || typeof rawCustomer !== 'object') {
+        res.status(400).json({ error: 'بيانات العميل مطلوبة.' });
+        return;
+      }
+      if (!Array.isArray(rawItems) || rawItems.length === 0) {
+        res.status(400).json({ error: 'سلة التسوق فارغة.' });
+        return;
+      }
+
+      const fullName = typeof rawCustomer.fullName === 'string' ? rawCustomer.fullName.trim() : '';
+      const phone = typeof rawCustomer.phone === 'string' ? rawCustomer.phone.trim() : '';
+      const state = typeof rawCustomer.state === 'string' ? rawCustomer.state.trim() : '';
+      const city = typeof rawCustomer.city === 'string' ? rawCustomer.city.trim() : '';
+      const address = typeof rawCustomer.address === 'string' ? rawCustomer.address.trim() : '';
+      const notes =
+        typeof rawCustomer.notes === 'string' ? rawCustomer.notes.trim().slice(0, 500) : undefined;
+      const paymentMethod =
+        rawCustomer.paymentMethod === 'cod' || rawCustomer.paymentMethod === 'bankak'
+          ? rawCustomer.paymentMethod
+          : undefined;
+
+      if (
+        fullName.length < 2 ||
+        phone.replace(/[^\d]/g, '').length < 9 ||
+        !state ||
+        city.length < 2 ||
+        address.length < 4
+      ) {
+        res.status(400).json({ error: 'يرجى إكمال جميع حقول التوصيل المطلوبة بشكل صحيح.' });
+        return;
+      }
+
+      const cleanItems = rawItems
+        .map((it) => ({
+          productId: typeof it.productId === 'string' ? it.productId : '',
+          variant: typeof it.variant === 'string' ? it.variant : 'قياسي',
+          quantity: typeof it.quantity === 'number' && Number.isFinite(it.quantity) ? it.quantity : 1,
+        }))
+        .filter((it) => it.productId.length > 0);
+
+      const created = await createOrderFromCheckout(
+        { fullName, phone, state, city, address, paymentMethod, notes },
+        cleanItems
+      );
+      res.status(201).json({ order: created });
+    } catch (error) {
+      if (error instanceof Error && error.message === 'NO_VALID_ITEMS') {
+        res.status(400).json({ error: 'لم يتم العثور على منتجات صالحة في الطلب.' });
+        return;
+      }
+      if (error instanceof Error && error.message === 'INVALID_VARIANT') {
+        res.status(400).json({ error: 'الخيار المحدد لهذا المنتج غير متاح.' });
+        return;
+      }
+      if (error instanceof Error && error.message === 'INSUFFICIENT_STOCK') {
+        const label = (error as Error & { variantName?: string }).variantName || '';
+        res.status(409).json({
+          error: label
+            ? `الكمية المطلوبة غير متوفرة حالياً للمتغير: ${label}.`
+            : 'الكمية المطلوبة غير متوفرة حالياً في المخزون.',
+        });
+        return;
+      }
+      console.error('[API POST /api/orders]', error);
+      res.status(500).json({ error: 'تعذّر حفظ الطلب حالياً.' });
+    }
+  });
+
+  // Admin Auth Status (never returns credentials or hashes)
+  app.get('/api/auth/status', async (req, res) => {
+    try {
+      await ensureEnvAdminBootstrapped();
+      const cred = await getPrimaryAdminCredential();
+      const setupLockedByEnv = Boolean(process.env['ADMIN_INITIAL_PASSWORD']?.trim());
+      const rawToken = getAdminSessionCookie(req);
+      let authenticated = false;
+      if (rawToken) {
+        const session = await findValidAdminSession(hashOpaqueToken(rawToken));
+        authenticated = Boolean(session && session.role === 'admin');
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        initialized: Boolean(cred),
+        needsSetup: !cred && !setupLockedByEnv,
+        setupLockedByEnv,
+        authenticated,
+        role: authenticated ? 'admin' : null,
+        cloudinaryEnabled: isCloudinaryConfigured(),
+        databaseUnavailable: false,
+      });
+    } catch (error) {
+      console.error('[API GET /api/auth/status]', error instanceof Error ? error.message : 'Error');
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        initialized: false,
+        needsSetup: false,
+        setupLockedByEnv: Boolean(process.env['ADMIN_INITIAL_PASSWORD']?.trim()),
+        authenticated: false,
+        role: null,
+        cloudinaryEnabled: isCloudinaryConfigured(),
+        databaseUnavailable: true,
+        error: 'تعذّر الاتصال بجداول حساب المدير. تأكد من إضافة DATABASE_URL لقاعدة Neon في إعدادات الأسرار.',
+      });
+    }
+  });
+
+  // One-time Admin Setup (password only, disabled permanently once created or when ADMIN_INITIAL_PASSWORD is set)
+  app.post('/api/auth/setup', requireCsrfProtection, async (req, res) => {
+    try {
+      if (process.env['ADMIN_INITIAL_PASSWORD']?.trim()) {
+        res.status(409).json({ error: 'تم قفل الإعداد الأولي لأن كلمة المرور الأولية مضبوطة في إعدادات الخادم.' });
+        return;
+      }
+
+      const existing = await getPrimaryAdminCredential();
+      if (existing) {
+        res.status(409).json({ error: 'تم إعداد حساب المدير مسبقاً. يرجى تسجيل الدخول.' });
+        return;
+      }
+
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const confirmPassword =
+        typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
+
+      if (password !== confirmPassword) {
+        res.status(400).json({ error: 'كلمة المرور وتأكيدها غير متطابقين.' });
+        return;
+      }
+
+      const policyError = validateStrongPassword(password);
+      if (policyError) {
+        res.status(400).json({ error: policyError });
+        return;
+      }
+
+      const passwordHash = await hashPassword(password);
+      const inserted = await bootstrapPrimaryAdminCredential(passwordHash);
+      if (!inserted) {
+        res.status(409).json({ error: 'تم إعداد حساب المدير مسبقاً. يرجى تسجيل الدخول.' });
+        return;
+      }
+
+      const token = generateSessionToken();
+      await createAdminSession(
+        'primary',
+        1,
+        hashOpaqueToken(token),
+        new Date(Date.now() + SESSION_TTL_MS)
+      );
+      setAdminSessionCookie(res, token);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(201).json({
+        authenticated: true,
+        role: 'admin',
+        cloudinaryEnabled: isCloudinaryConfigured(),
+      });
+    } catch (error) {
+      console.error('[API POST /api/auth/setup]', error instanceof Error ? error.message : 'Error');
+      res.status(500).json({ error: 'تعذّر إكمال إعداد حساب المدير حالياً.' });
+    }
+  });
+
+  // Password-only Admin Login with DB-backed Rate Limiting & Progressive Delay
+  app.post('/api/auth/login', requireCsrfProtection, async (req, res) => {
+    try {
+      await ensureEnvAdminBootstrapped();
+      const ipKey = hashClientIp(req);
+      const attemptStatus = await getLoginAttemptStatus(ipKey);
+      if (attemptStatus.locked) {
+        res.setHeader('Retry-After', String(attemptStatus.retryAfterSeconds));
+        const minutes = Math.max(1, Math.ceil(attemptStatus.retryAfterSeconds / 60));
+        res.status(429).json({
+          error: `تم تجاوز عدد المحاولات المسموح به. يرجى المحاولة مرة أخرى بعد ${minutes} دقيقة.`,
+        });
+        return;
+      }
+
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      if (!password) {
+        res.status(400).json({ error: 'يرجى إدخال كلمة المرور.' });
+        return;
+      }
+
+      const cred = await getPrimaryAdminCredential();
+      const matched = await verifyPassword(password, cred?.passwordHash ?? null);
+
+      if (!cred || !matched || cred.role !== 'admin') {
+        const nextStatus = await recordFailedLoginAttempt(ipKey);
+        await sleep(getProgressiveDelayMs(nextStatus.failedCount));
+        if (nextStatus.locked) {
+          res.setHeader('Retry-After', String(nextStatus.retryAfterSeconds));
+          res.status(429).json({
+            error: 'تم قفل تسجيل الدخول مؤقتاً بسبب كثرة المحاولات الخاطئة. يرجى الانتظار 15 دقيقة.',
+          });
+          return;
+        }
+        res.status(401).json({ error: 'كلمة المرور غير صحيحة.' });
+        return;
+      }
+
+      await resetLoginAttempts(ipKey);
+      const token = generateSessionToken();
+      await createAdminSession(
+        cred.id,
+        cred.tokenVersion,
+        hashOpaqueToken(token),
+        new Date(Date.now() + SESSION_TTL_MS)
+      );
+      setAdminSessionCookie(res, token);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        authenticated: true,
+        role: 'admin',
+        cloudinaryEnabled: isCloudinaryConfigured(),
+      });
+    } catch (error) {
+      console.error('[API POST /api/auth/login]', error instanceof Error ? error.message : 'Error');
+      res.status(500).json({ error: 'تعذّر تسجيل الدخول حالياً.' });
+    }
+  });
+
+  // Logout: revoke session in DB and clear cookie
+  app.post('/api/auth/logout', requireCsrfProtection, async (req, res) => {
+    try {
+      const rawToken = getAdminSessionCookie(req);
+      if (rawToken) {
+        await deleteAdminSession(hashOpaqueToken(rawToken));
+      }
+    } catch (error) {
+      console.error('[API POST /api/auth/logout]', error instanceof Error ? error.message : 'Error');
+    } finally {
+      clearAdminSessionCookie(res);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true });
+    }
+  });
+
+  // Verify Admin session
+  app.get('/api/auth/me', requireAdminSession, (req: AuthRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      authenticated: true,
+      role: req.userRole ?? 'admin',
+      cloudinaryEnabled: isCloudinaryConfigured(),
+    });
+  });
+
+  // Change Admin Password (requires active session + current password; invalidates all sessions)
+  app.post('/api/auth/change-password', requireAdminSession, async (req, res) => {
+    try {
+      const ipKey = `pw:${hashClientIp(req)}`;
+      const attemptStatus = await getLoginAttemptStatus(ipKey);
+      if (attemptStatus.locked) {
+        res.setHeader('Retry-After', String(attemptStatus.retryAfterSeconds));
+        res.status(429).json({
+          error: 'تم تجاوز عدد المحاولات المسموح به. يرجى المحاولة لاحقاً.',
+        });
+        return;
+      }
+
+      const currentPassword =
+        typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      const confirmNewPassword =
+        typeof req.body?.confirmNewPassword === 'string' ? req.body.confirmNewPassword : '';
+
+      if (!currentPassword || !newPassword || !confirmNewPassword) {
+        res.status(400).json({ error: 'يرجى تعبئة جميع حقول كلمة المرور.' });
+        return;
+      }
+
+      if (newPassword !== confirmNewPassword) {
+        res.status(400).json({ error: 'كلمة المرور الجديدة وتأكيدها غير متطابقين.' });
+        return;
+      }
+
+      const policyError = validateStrongPassword(newPassword);
+      if (policyError) {
+        res.status(400).json({ error: policyError });
+        return;
+      }
+
+      if (newPassword === currentPassword) {
+        res.status(400).json({ error: 'يجب أن تكون كلمة المرور الجديدة مختلفة عن الحالية.' });
+        return;
+      }
+
+      const cred = await getPrimaryAdminCredential();
+      const matched = await verifyPassword(currentPassword, cred?.passwordHash ?? null);
+      if (!cred || !matched) {
+        const nextStatus = await recordFailedLoginAttempt(ipKey);
+        await sleep(getProgressiveDelayMs(nextStatus.failedCount));
+        res.status(401).json({ error: 'كلمة المرور الحالية غير صحيحة.' });
+        return;
+      }
+
+      await resetLoginAttempts(ipKey);
+      const nextHash = await hashPassword(newPassword);
+      const updated = await rotatePrimaryAdminPassword(nextHash);
+      if (!updated) {
+        res.status(500).json({ error: 'تعذّر تحديث كلمة المرور.' });
+        return;
+      }
+
+      clearAdminSessionCookie(res);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        reauthRequired: true,
+        message: 'تم تغيير كلمة المرور بنجاح. يرجى تسجيل الدخول مجدداً بكلمة المرور الجديدة.',
+      });
+    } catch (error) {
+      console.error(
+        '[API POST /api/auth/change-password]',
+        error instanceof Error ? error.message : 'Error'
+      );
+      res.status(500).json({ error: 'تعذّر تغيير كلمة المرور حالياً.' });
+    }
+  });
+
+  // Explicitly block any public registration attempt
+  app.post('/api/auth/register', (_req, res) => {
+    res.status(403).json({ error: 'التسجيل العام غير متاح.' });
+  });
+
+  // Admin: Orders & Customers
+  app.get('/api/orders', requireAdminSession, async (_req, res) => {
+    try {
+      await ensureSeededOnce();
+      const rows = await listOrders();
+      res.json({ orders: rows });
+    } catch (error) {
+      console.error('[API GET /api/orders]', error);
+      res.status(500).json({ error: 'تعذّر تحميل الطلبات.' });
+    }
+  });
+
+  app.patch('/api/orders/:id/status', requireAdminSession, async (req, res) => {
+    try {
+      const id = String(req.params['id'] || '');
+      const status = req.body?.status as OrderStatus;
+      if (!id || !VALID_ORDER_STATUSES.has(status)) {
+        res.status(400).json({ error: 'حالة الطلب غير صالحة.' });
+        return;
+      }
+      const updated = await updateOrderStatusById(id, status);
+      if (!updated) {
+        res.status(404).json({ error: 'الطلب غير موجود.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('[API PATCH /api/orders/:id/status]', error);
+      res.status(500).json({ error: 'تعذّر تحديث حالة الطلب.' });
+    }
+  });
+
+  app.get('/api/customers', requireAdminSession, async (_req, res) => {
+    try {
+      const rows = await listCustomers();
+      res.json({ customers: rows });
+    } catch (error) {
+      console.error('[API GET /api/customers]', error);
+      res.status(500).json({ error: 'تعذّر تحميل بيانات العملاء.' });
+    }
+  });
+
+  // Admin: Products CRUD
+  app.post('/api/products', requireAdminSession, async (req, res) => {
+    try {
+      const body = req.body as Partial<Product>;
+      const name = typeof body?.name === 'string' ? body.name.trim() : '';
+      const price = Number(body?.price);
+      if (!name || !Number.isFinite(price) || price <= 0) {
+        res.status(400).json({ error: 'اسم المنتج والسعر الصحيح مطلوبان.' });
+        return;
+      }
+      const rawImage = typeof body.image === 'string' ? body.image.trim() : '';
+      if (!isSafeImageUrl(rawImage)) {
+        res.status(400).json({ error: 'رابط الصورة غير صالح.' });
+        return;
+      }
+      const originalPriceNum =
+        body.originalPrice !== undefined && body.originalPrice !== null
+          ? Number(body.originalPrice)
+          : undefined;
+
+      const prodId = `prod-${Date.now()}`;
+      const sanitizedVariants = sanitizeVariantOptions(body.variantOptions, rawImage, prodId);
+      if (sanitizedVariants.error) {
+        res.status(400).json({ error: sanitizedVariants.error });
+        return;
+      }
+
+      const product: Product = {
+        id: prodId,
+        name,
+        slug: `${createSlug(body.slug || name)}-${Date.now().toString(36)}`,
+        shortDescription: typeof body.shortDescription === 'string' ? body.shortDescription.trim() : name,
+        description: typeof body.description === 'string' ? body.description.trim() : name,
+        price,
+        originalPrice:
+          originalPriceNum && Number.isFinite(originalPriceNum) && originalPriceNum > price
+            ? originalPriceNum
+            : undefined,
+        categoryId: typeof body.categoryId === 'string' ? body.categoryId : '',
+        brand: typeof body.brand === 'string' ? body.brand.trim() : 'BOSHRakom Privé',
+        image: rawImage,
+        variants:
+          sanitizedVariants.variants.length > 0
+            ? sanitizedVariants.variants.map((v) => v.name)
+            : Array.isArray(body.variants) && body.variants.length > 0
+            ? body.variants.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            : ['قياسي'],
+        ...(sanitizedVariants.variants.length > 0
+          ? { variantOptions: sanitizedVariants.variants }
+          : {}),
+        notes: Array.isArray(body.notes)
+          ? body.notes.filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
+          : undefined,
+        inStock:
+          sanitizedVariants.variants.length > 0
+            ? sanitizedVariants.variants.some((v) => v.stock > 0)
+            : typeof body.inStock === 'boolean'
+            ? body.inStock
+            : true,
+        isBestSeller: Boolean(body.isBestSeller),
+        isNew: Boolean(body.isNew),
+        isFeatured: Boolean(body.isFeatured),
+        isDemo: Boolean(body.isDemo),
+        createdAt: new Date().toISOString().slice(0, 10),
+      };
+
+      const created = await createProduct(product);
+      res.status(201).json({ product: created });
+    } catch (error) {
+      console.error('[API POST /api/products]', error);
+      res.status(500).json({ error: 'تعذّر إضافة المنتج.' });
+    }
+  });
+
+  app.patch('/api/products/:id', requireAdminSession, async (req, res) => {
+    try {
+      const id = String(req.params['id'] || '');
+      const body = req.body as Partial<Omit<Product, 'id'>>;
+      if (body.image !== undefined && (typeof body.image !== 'string' || !isSafeImageUrl(body.image))) {
+        res.status(400).json({ error: 'رابط الصورة غير صالح.' });
+        return;
+      }
+      if (body.price !== undefined && (!Number.isFinite(Number(body.price)) || Number(body.price) <= 0)) {
+        res.status(400).json({ error: 'السعر غير صالح.' });
+        return;
+      }
+      let nextVariantOptions: ProductVariant[] | undefined;
+      if (body.variantOptions !== undefined) {
+        const sanitized = sanitizeVariantOptions(
+          body.variantOptions,
+          typeof body.image === 'string' ? body.image : '',
+          id
+        );
+        if (sanitized.error) {
+          res.status(400).json({ error: sanitized.error });
+          return;
+        }
+        nextVariantOptions = sanitized.variants;
+      }
+      const updated = await updateProductById(id, {
+        ...body,
+        ...(body.price !== undefined ? { price: Number(body.price) } : {}),
+        ...(body.variantOptions !== undefined ? { variantOptions: nextVariantOptions } : {}),
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'المنتج غير موجود.' });
+        return;
+      }
+      res.json({ product: updated });
+    } catch (error) {
+      console.error('[API PATCH /api/products/:id]', error);
+      res.status(500).json({ error: 'تعذّر تحديث المنتج.' });
+    }
+  });
+
+  app.delete('/api/products/:id', requireAdminSession, async (req, res) => {
+    try {
+      const id = String(req.params['id'] || '');
+      const ok = await deleteProductById(id);
+      if (!ok) {
+        res.status(404).json({ error: 'المنتج غير موجود.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('[API DELETE /api/products/:id]', error);
+      res.status(500).json({ error: 'تعذّر حذف المنتج.' });
+    }
+  });
+
+  // Admin: Categories CRUD
+  app.post('/api/categories', requireAdminSession, async (req, res) => {
+    try {
+      const body = req.body as Partial<Category>;
+      const name = typeof body?.name === 'string' ? body.name.trim() : '';
+      if (!name) {
+        res.status(400).json({ error: 'اسم التصنيف مطلوب.' });
+        return;
+      }
+      const rawImage = typeof body.image === 'string' ? body.image.trim() : '';
+      if (!isSafeImageUrl(rawImage)) {
+        res.status(400).json({ error: 'رابط الصورة غير صالح.' });
+        return;
+      }
+      const cat: Category = {
+        id: `cat-${Date.now()}`,
+        name,
+        englishName: typeof body.englishName === 'string' && body.englishName.trim() ? body.englishName.trim() : 'Collection',
+        slug: `${createSlug(body.slug || body.englishName || name)}-${Date.now().toString(36)}`,
+        description: typeof body.description === 'string' ? body.description.trim() : name,
+        image: rawImage,
+      };
+      const created = await createCategory(cat);
+      res.status(201).json({ category: created });
+    } catch (error) {
+      console.error('[API POST /api/categories]', error);
+      res.status(500).json({ error: 'تعذّر إضافة التصنيف.' });
+    }
+  });
+
+  app.patch('/api/categories/:id', requireAdminSession, async (req, res) => {
+    try {
+      const id = String(req.params['id'] || '');
+      const body = req.body as Partial<Omit<Category, 'id'>>;
+      if (body.image !== undefined && (typeof body.image !== 'string' || !isSafeImageUrl(body.image))) {
+        res.status(400).json({ error: 'رابط الصورة غير صالح.' });
+        return;
+      }
+      const updated = await updateCategoryById(id, body);
+      if (!updated) {
+        res.status(404).json({ error: 'التصنيف غير موجود.' });
+        return;
+      }
+      res.json({ category: updated });
+    } catch (error) {
+      console.error('[API PATCH /api/categories/:id]', error);
+      res.status(500).json({ error: 'تعذّر تحديث التصنيف.' });
+    }
+  });
+
+  app.delete('/api/categories/:id', requireAdminSession, async (req, res) => {
+    try {
+      const id = String(req.params['id'] || '');
+      const ok = await deleteCategoryById(id);
+      if (!ok) {
+        res.status(404).json({ error: 'التصنيف غير موجود.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('[API DELETE /api/categories/:id]', error);
+      res.status(500).json({ error: 'تعذّر حذف التصنيف.' });
+    }
+  });
+
+  // Admin: Site Content
+  app.put('/api/site-content', requireAdminSession, async (req, res) => {
+    try {
+      const body = req.body as Partial<SiteContent>;
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({ error: 'بيانات المحتوى غير صالحة.' });
+        return;
+      }
+      if (body.heroImage !== undefined && !isSafeImageUrl(body.heroImage)) {
+        res.status(400).json({ error: 'رابط صورة الواجهة غير صالح.' });
+        return;
+      }
+      const current = (await getSiteContent()) ?? initialSiteContent;
+      const saved = await saveSiteContent({ ...current, ...body });
+      res.json({ siteContent: saved });
+    } catch (error) {
+      console.error('[API PUT /api/site-content]', error);
+      res.status(500).json({ error: 'تعذّر حفظ محتوى الموقع.' });
+    }
+  });
+
+  // Admin: Reset database to default seed data
+  app.post('/api/admin/reset', requireAdminSession, async (_req, res) => {
+    try {
+      await seedDatabase(
+        initialCategories,
+        initialProducts,
+        initialOrders,
+        initialSiteContent,
+        true
+      );
+      const [dbProducts, dbCategories, dbOrders, dbContent] = await Promise.all([
+        listProducts(),
+        listCategories(),
+        listOrders(),
+        getSiteContent(),
+      ]);
+      res.json({
+        products: dbProducts,
+        categories: dbCategories,
+        orders: dbOrders,
+        siteContent: dbContent ?? initialSiteContent,
+      });
+    } catch (error) {
+      console.error('[API POST /api/admin/reset]', error);
+      res.status(500).json({ error: 'تعذّر استعادة البيانات الافتراضية.' });
+    }
+  });
+
+  // Admin: Verify live Cloudinary configuration without exposing secrets
+  app.get('/api/uploads/cloudinary/status', requireAdminSession, async (_req, res) => {
+    const missingCloudinary = getMissingCloudinaryVars();
+    if (missingCloudinary.length > 0) {
+      res.json({
+        storage: 'cloudinary',
+        configured: false,
+        reachable: false,
+        missingVars: missingCloudinary,
+        error: 'لم يتم إعداد بيانات Cloudinary بعد.',
+      });
+      return;
+    }
+    const ping = await verifyCloudinaryConnection();
+    res.json({
+      storage: 'cloudinary',
+      configured: true,
+      reachable: ping.ok,
+      missingVars: [],
+      ...(ping.ok ? {} : { error: ping.error }),
+    });
+  });
+
+  // Shared server-side handler: validate actual image bytes -> convert to optimized WebP -> store in Cloudinary
+  const handleWebpImageUpload = async (req: express.Request, res: express.Response) => {
+    if (!isCloudinaryConfigured()) {
+      res.status(503).json({
+        error: 'يرجى إعداد متغيرات Cloudinary في إعدادات الأسرار أولاً.',
+      });
+      return;
+    }
+
+    const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
+    const rawFolder = typeof req.body?.folder === 'string' ? req.body.folder : 'boshrakom/products';
+    const folder =
+      rawFolder === 'boshrakom/categories' || rawFolder === 'boshrakom/hero'
+        ? rawFolder
+        : 'boshrakom/products';
+
+    let converted;
+    try {
+      converted = await convertImageDataUrlToWebp(dataUrl, folder);
+    } catch (error) {
+      const code = error instanceof Error ? error.message : 'INVALID_IMAGE_CONTENT';
+      if (code === 'IMAGE_TOO_LARGE') {
+        res.status(413).json({ error: 'حجم الصورة يتجاوز الحد المسموح به (7 ميجابايت).' });
+        return;
+      }
+      if (code === 'CORRUPTED_IMAGE') {
+        res.status(400).json({ error: 'ملف الصورة تالف أو غير قابل للقراءة.' });
+        return;
+      }
+      if (code === 'UNSUPPORTED_IMAGE_FORMAT' || code === 'INVALID_IMAGE_FORMAT' || code === 'INVALID_IMAGE_CONTENT') {
+        res.status(400).json({ error: 'محتوى الملف ليس صورة صالحة (JPG, PNG, WebP, GIF, AVIF, TIFF).' });
+        return;
+      }
+      res.status(500).json({ error: 'تعذّر تحويل الصورة إلى صيغة WebP.' });
+      return;
+    }
+
+    try {
+      const stored = await uploadWebpBufferToCloudinary(
+        converted.buffer,
+        converted.filename,
+        folder
+      );
+
+      res.status(201).json({
+        url: stored.url,
+        publicId: stored.publicId,
+        filename: converted.filename,
+        format: 'webp',
+        width: converted.width,
+        height: converted.height,
+        sizeBytes: converted.webpBytes,
+        originalFormat: converted.originalFormat,
+        originalBytes: converted.originalBytes,
+        storage: 'cloudinary',
+      });
+    } catch (error) {
+      const detail = extractSafeCloudinaryError(error);
+      console.error(`[API POST ${req.path}]`, detail);
+      res.status(502).json({
+        error: `تم تحويل الصورة إلى WebP لكن تعذّر رفعها إلى Cloudinary: ${detail}`,
+      });
+    }
+  };
+
+  // Both routes run the exact same server-side Sharp WebP conversion pipeline
+  app.post('/api/uploads/image', requireAdminSession, handleWebpImageUpload);
+  app.post('/api/uploads/cloudinary', requireAdminSession, handleWebpImageUpload);
+
+  // Ensure API errors always return JSON instead of closing the connection or emitting HTML
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const errObj = err as { type?: string; status?: number; message?: string };
+    if (errObj?.type === 'entity.too.large' || errObj?.status === 413) {
+      res.status(413).json({ error: 'حجم الطلب أو الصورة أكبر من الحد المسموح به (7 ميجابايت).' });
+      return;
+    }
+    if (err instanceof SyntaxError || errObj?.status === 400) {
+      res.status(400).json({ error: 'تنسيق البيانات المرسلة غير صالح.' });
+      return;
+    }
+    console.error('[API Error]', errObj?.message || 'Unexpected error');
+    res.status(500).json({ error: 'حدث خطأ داخلي في الخادم.' });
+  });
+
+  // Dev Vite middlewares vs Production static dist serving
+  if (process.env['NODE_ENV'] !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  const httpServer = app.listen(port, '0.0.0.0', () => {
+    console.log(`Server listening on http://0.0.0.0:${port}`);
+  });
+
+  // Prevent premature connection closes behind Cloud Run / reverse proxies (default Node timeout is 5s)
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
+}
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Server UnhandledRejection]', reason instanceof Error ? reason.message : 'Error');
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[Server UncaughtException]', err.message);
+});
+
+startServer().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});

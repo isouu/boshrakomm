@@ -434,7 +434,7 @@ export function Navbar() {
               </div>
             ) : (
               <div className="pt-2">
-                <ul className="max-h-[55vh] divide-y divide-[#F0ECEE] overflow-y-auto smooth-scroll">
+                <ul className="max-h-[55vh] divide-y divide-[#F0ECEE] overflow-y-auto smooth-scroll scroll-contain-y">
                   {liveResults.map((p) => (
                     <li key={p.id}>
                       <button
@@ -522,13 +522,6 @@ export function Navbar() {
               className="flex min-h-[44px] items-center rounded-xl px-4 text-right text-[15px] text-[#595456] hover:bg-[#FAF8F9] hover:text-[#29182B]"
             >
               الشروط والأحكام
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate({ name: 'admin' })}
-              className="flex min-h-[44px] items-center rounded-xl px-4 text-right text-[15px] text-[#595456] hover:bg-[#FAF8F9] hover:text-[#29182B]"
-            >
-              لوحة الإدارة
             </button>
           </div>
         </nav>

@@ -102,15 +102,6 @@ export function Footer() {
                   تواصل معنا
                 </button>
               </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() => navigate({ name: 'admin' })}
-                  className="transition-colors hover:text-[#E0C58A]"
-                >
-                  لوحة الإدارة (تجريبية)
-                </button>
-              </li>
             </ul>
           </div>
 

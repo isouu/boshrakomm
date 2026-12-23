@@ -4,6 +4,7 @@ import { SafeImage } from '../components/SafeImage';
 import { isValidWhatsAppNumber } from '../config/store';
 import { useStore } from '../context/StoreContext';
 import { buildWhatsAppUrl, formatPrice } from '../utils/format';
+import { getEffectiveImage, getEffectiveUnitPrice } from '../utils/variants';
 
 export function CartPage() {
   const {
@@ -35,7 +36,8 @@ export function CartPage() {
     .map((item) => {
       const p = getProductById(item.productId);
       if (!p) return null;
-      return `- ${p.name} (${item.variant}) × ${item.quantity} = ${formatPrice(p.price * item.quantity, siteContent.currency)}`;
+      const unitPrice = getEffectiveUnitPrice(p, item.variant);
+      return `- ${p.name} (${item.variant}) × ${item.quantity} = ${formatPrice(unitPrice * item.quantity, siteContent.currency)}`;
     })
     .filter(Boolean)
     .join('\n');
@@ -77,6 +79,8 @@ export function CartPage() {
                 const product = getProductById(item.productId);
                 if (!product) return null;
                 const isRemoving = Boolean(removingKeys[`${item.productId}::${item.variant}`]);
+                const unitPrice = getEffectiveUnitPrice(product, item.variant);
+                const itemImage = getEffectiveImage(product, item.variant);
                 return (
                   <li
                     key={`${item.productId}-${item.variant}`}
@@ -91,8 +95,8 @@ export function CartPage() {
                         className="h-20 w-20 shrink-0 overflow-hidden rounded-xl bg-[#FFFFFF] sm:h-24 sm:w-24"
                       >
                         <SafeImage
-                          src={product.image}
-                          alt={product.name}
+                          src={itemImage}
+                          alt={`${product.name} - ${item.variant}`}
                           className="h-full w-full object-cover"
                         />
                       </button>
@@ -106,7 +110,7 @@ export function CartPage() {
                           {product.name}
                         </button>
                         <p className="mt-1 text-xs text-[#595456]">
-                          {item.variant} · {formatPrice(product.price, siteContent.currency)}
+                          {item.variant} · {formatPrice(unitPrice, siteContent.currency)}
                         </p>
                       </div>
                     </div>
@@ -144,7 +148,7 @@ export function CartPage() {
 
                       <div className="flex items-center gap-2">
                         <span className="text-left text-sm font-semibold text-[#29182B] tabular-nums whitespace-nowrap sm:min-w-[88px]">
-                          {formatPrice(product.price * item.quantity, siteContent.currency)}
+                          {formatPrice(unitPrice * item.quantity, siteContent.currency)}
                         </span>
 
                         <button
