@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "BOSHRakom",
+  "description": "متجر إلكتروني فاخر للعطور ومستحضرات التجميل بتصميم عصري أنيق وتجربة تسوق سلسة ولوحة إدارة متكاملة.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

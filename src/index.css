@@ -1,1 +1,326 @@
 @import "tailwindcss";
+
+@theme {
+  --color-plum: #29182b;
+  --color-plum-soft: #3c253f;
+  --color-gold: #c5a059;
+  --color-gold-light: #e0c58a;
+  --color-rose: #29182b;
+  --color-ink: #1e1b1c;
+  --color-muted: #595456;
+  --color-surface: #ffffff;
+  --color-line: #e8e1e4;
+  --font-arabic: "Cairo", system-ui, -apple-system, sans-serif;
+  --font-calligraphy: "Aref Ruqaa", "Amiri", Georgia, serif;
+  --font-display: "Playfair Display", Georgia, serif;
+}
+
+:root {
+  --navbar-height: 74px;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-arabic);
+    font-size: 16px;
+    background-color: #ffffff;
+    color: #1e1b1c;
+    scroll-behavior: smooth;
+    overflow-x: clip;
+    max-width: 100%;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    margin: 0;
+    font-size: 16px;
+    line-height: 1.6;
+    background-color: #ffffff;
+    color: #1e1b1c;
+    overflow-x: clip;
+    max-width: 100%;
+    overflow-wrap: break-word;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  button {
+    transition:
+      transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 150ms ease-out,
+      background-color 150ms ease-out,
+      border-color 150ms ease-out,
+      color 150ms ease-out;
+  }
+
+  button:not(:disabled):active {
+    transform: scale(0.97);
+  }
+
+  :focus-visible {
+    outline: 2px solid #29182b;
+    outline-offset: 2px;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-arabic {
+  font-family: var(--font-arabic);
+}
+
+.font-calligraphy {
+  font-family: var(--font-calligraphy);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.smooth-scroll {
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #c5a059 transparent;
+}
+
+.smooth-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.smooth-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.smooth-scroll::-webkit-scrollbar-thumb {
+  background-color: #c5a059;
+  border-radius: 9999px;
+}
+
+.smooth-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: #29182b;
+}
+
+.card-hover {
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 260ms ease,
+    box-shadow 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 220ms ease;
+}
+
+.card-hover:hover {
+  transform: translateY(-3px);
+  border-color: #c5a059;
+  box-shadow: 0 12px 28px -14px rgba(41, 24, 43, 0.16);
+}
+
+/* Navbar hide/show on scroll (300ms ease-out show / ease-in hide) */
+.navbar-shell {
+  will-change: transform;
+}
+
+.navbar-visible {
+  transform: translateY(0);
+  transition: transform 300ms ease-out, opacity 300ms ease-out;
+  opacity: 1;
+}
+
+.navbar-hidden {
+  transform: translateY(-100%);
+  transition: transform 300ms ease-in, opacity 300ms ease-in;
+}
+
+/* Dropdown / Panel slide motion (transform & opacity only, 300ms) */
+.panel-motion {
+  will-change: transform, opacity;
+}
+
+.panel-open {
+  opacity: 1;
+  transform: translateY(0);
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    transform 300ms ease-out,
+    opacity 300ms ease-out,
+    visibility 0ms linear 0ms;
+}
+
+.panel-closed {
+  opacity: 0;
+  transform: translateY(-14px);
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    transform 300ms ease-in,
+    opacity 300ms ease-in,
+    visibility 0ms linear 300ms;
+}
+
+/* Backdrop fade (300ms) */
+.backdrop-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity 300ms ease-out,
+    visibility 0ms linear 0ms;
+}
+
+.backdrop-closed {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 300ms ease-in,
+    visibility 0ms linear 300ms;
+}
+
+/* Tactile micro-interactions */
+@keyframes heartPulse {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.24);
+  }
+  75% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-heart-pulse {
+  animation: heartPulse 300ms ease-out;
+}
+
+@keyframes badgePop {
+  0% {
+    transform: scale(1) translateY(0);
+  }
+  40% {
+    transform: scale(1.32) translateY(-2px);
+  }
+  100% {
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-badge-pop {
+  animation: badgePop 260ms ease-out;
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-toast-in {
+  animation: toastIn 240ms ease-out both;
+}
+
+/* Smooth cart item exit */
+.item-removing {
+  opacity: 0;
+  transform: translateX(18px) scale(0.98);
+  pointer-events: none;
+  transition:
+    opacity 220ms ease-in,
+    transform 220ms ease-in;
+}
+
+/* Scroll reveal once */
+.reveal-item {
+  opacity: 0;
+  transform: translateY(14px);
+  transition:
+    opacity 380ms ease-out,
+    transform 380ms ease-out;
+}
+
+.reveal-item.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Skeleton shimmer loading animation */
+@keyframes skeletonShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(90deg, #f3eff2 25%, #faf7f9 50%, #f3eff2 75%);
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.35s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html,
+  .smooth-scroll {
+    scroll-behavior: auto;
+  }
+
+  button:not(:disabled):active {
+    transform: none !important;
+  }
+
+  .card-hover:hover {
+    transform: none !important;
+  }
+
+  .navbar-hidden {
+    transform: none !important;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .navbar-visible {
+    transform: none !important;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .panel-open,
+  .panel-closed {
+    transform: none !important;
+  }
+
+  .reveal-item {
+    transform: none !important;
+    transition: opacity 200ms ease-out;
+  }
+
+  .item-removing {
+    transform: none !important;
+    transition: opacity 180ms ease-in;
+  }
+
+  .animate-heart-pulse,
+  .animate-badge-pop,
+  .animate-toast-in,
+  .skeleton-shimmer {
+    animation: none !important;
+  }
+}

@@ -1,0 +1,124 @@
+import { useState } from 'react';
+import { Heart, ShoppingBag } from 'lucide-react';
+import { useStore } from '../context/StoreContext';
+import type { Product } from '../types/store';
+import { formatPrice } from '../utils/format';
+import { SafeImage } from './SafeImage';
+
+interface ProductCardProps {
+  product: Product;
+}
+
+export function ProductCard({ product }: ProductCardProps) {
+  const { navigate, addToCart, orderNow, toggleWishlist, isInWishlist, siteContent } = useStore();
+  const saved = isInWishlist(product.id);
+  const [heartPulse, setHeartPulse] = useState(false);
+  const hasDiscount = Boolean(product.originalPrice && product.originalPrice > product.price);
+
+  const handleToggleWishlist = () => {
+    const willSave = !saved;
+    toggleWishlist(product.id);
+    if (willSave) {
+      setHeartPulse(false);
+      window.requestAnimationFrame(() => {
+        setHeartPulse(true);
+        window.setTimeout(() => setHeartPulse(false), 320);
+      });
+    }
+  };
+
+  return (
+    <article className="group card-hover flex h-full min-w-0 flex-col rounded-xl border border-[#E5E5E5] bg-white p-2 sm:p-3">
+      {/* Image + Wishlist Heart */}
+      <div className="relative aspect-[4/3] w-full overflow-hidden rounded-lg bg-[#FFFFFF]">
+        <button
+          type="button"
+          onClick={() => navigate({ name: 'product', slug: product.slug })}
+          className="block h-full w-full"
+          aria-label={`عرض تفاصيل ${product.name}`}
+        >
+          <SafeImage
+            src={product.image}
+            alt={product.name}
+            className="h-full w-full object-cover transition-transform duration-300 ease-out motion-safe:group-hover:scale-[1.04]"
+          />
+        </button>
+
+        {!product.inStock && (
+          <span className="pointer-events-none absolute top-2 right-2 rounded bg-white px-2 py-0.5 text-xs font-semibold text-[#595456]">
+            غير متوفر
+          </span>
+        )}
+
+        <button
+          type="button"
+          onClick={handleToggleWishlist}
+          aria-label={saved ? `إزالة ${product.name} من المفضلة` : `إضافة ${product.name} إلى المفضلة`}
+          aria-pressed={saved}
+          className={`absolute top-1 left-1 inline-flex h-11 w-11 items-center justify-center rounded-full border border-[#E5E5E5] bg-white hover:border-[#C5A059] ${
+            saved ? 'text-[#29182B]' : 'text-[#29182B]'
+          }`}
+        >
+          <Heart
+            className={`h-[18px] w-[18px] sm:h-5 sm:w-5 transition-colors duration-150 ${
+              saved ? 'fill-[#29182B]' : ''
+            } ${heartPulse ? 'animate-heart-pulse' : ''}`}
+            strokeWidth={1.8}
+          />
+        </button>
+      </div>
+
+      {/* Name + Price */}
+      <div className="flex min-w-0 flex-1 flex-col pt-2.5 sm:pt-3">
+        <button
+          type="button"
+          onClick={() => navigate({ name: 'product', slug: product.slug })}
+          className="text-right text-[14px] font-semibold leading-snug text-[#1E1B1C] transition-colors duration-200 hover:text-[#29182B] sm:text-base line-clamp-2"
+        >
+          {product.name}
+        </button>
+
+        <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 sm:mt-2">
+          <span className="text-[14px] font-bold text-[#29182B] tabular-nums sm:text-base">
+            {formatPrice(product.price, siteContent.currency)}
+          </span>
+          {hasDiscount && product.originalPrice && (
+            <span className="text-[11px] text-[#595456] line-through tabular-nums sm:text-sm">
+              {formatPrice(product.originalPrice, siteContent.currency)}
+            </span>
+          )}
+        </div>
+
+        {/* Action Buttons — Primary & Secondary, 44px minimum touch height */}
+        <div className="mt-auto flex flex-col gap-2 pt-3">
+          <button
+            type="button"
+            disabled={!product.inStock}
+            onClick={() => orderNow(product, product.variants?.[0] || 'قياسي', 1)}
+            className={`inline-flex h-11 w-full min-w-0 items-center justify-center overflow-hidden rounded-lg px-2 text-[13px] font-semibold leading-none transition-colors duration-200 sm:px-3 sm:text-[15px] whitespace-nowrap ${
+              product.inStock
+                ? 'bg-[#29182B] text-white hover:bg-[#3C253F]'
+                : 'cursor-not-allowed bg-[#FFFFFF] text-[#595456]'
+            }`}
+          >
+            <span className="truncate">{product.inStock ? 'اطلب الآن' : 'غير متوفر'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!product.inStock}
+            onClick={() => addToCart(product, product.variants?.[0] || 'قياسي', 1, false)}
+            className={`inline-flex h-11 w-full min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-lg border px-1.5 text-[13px] font-medium leading-none transition-colors duration-200 sm:px-3 sm:text-sm whitespace-nowrap ${
+              product.inStock
+                ? 'border-[#D4D1D2] bg-white text-[#29182B] hover:border-[#29182B] hover:bg-[#FFFFFF]'
+                : 'cursor-not-allowed border-[#E5E5E5] bg-[#FFFFFF] text-[#595456]'
+            }`}
+          >
+            <ShoppingBag className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" strokeWidth={1.8} />
+            <span className="truncate">أضف للسلة</span>
+          </button>
+        </div>
+      </div>
+    </article>
+  );
+}
