@@ -14,36 +14,34 @@ function normalizeDatabaseUrl(rawUrl: string): string {
       return parsed.toString();
     }
   } catch {
-    // Fall back to original string so pg reports a clear connection error.
+    // Fall back to original string
   }
   return rawUrl;
 }
 
+const databaseUrl = process.env['DATABASE_URL']?.trim();
+export const isDatabaseConfigured = Boolean(databaseUrl);
+
 export const createPool = () => {
+  if (!databaseUrl) return null;
   if (!global._postgresPool) {
-    const databaseUrl = process.env['DATABASE_URL']?.trim();
+    try {
+      global._postgresPool = new Pool({
+        connectionString: normalizeDatabaseUrl(databaseUrl),
+        max: 10,
+        connectionTimeoutMillis: 15000,
+      });
 
-    global._postgresPool = databaseUrl
-      ? new Pool({
-          connectionString: normalizeDatabaseUrl(databaseUrl),
-          max: 10,
-          connectionTimeoutMillis: 15000,
-        })
-      : new Pool({
-          host: process.env['SQL_HOST'],
-          user: process.env['SQL_USER'],
-          password: process.env['SQL_PASSWORD'],
-          database: process.env['SQL_DB_NAME'],
-          max: 10,
-          connectionTimeoutMillis: 15000,
-        });
-
-    global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
-    });
+      global._postgresPool.on('error', (err) => {
+        console.error('Unexpected error on idle SQL pool client:', err);
+      });
+    } catch (err) {
+      console.warn('[DB] Could not create PostgreSQL pool:', err);
+      return null;
+    }
   }
   return global._postgresPool;
 };
 
 const pool = createPool();
-export const db = drizzle(pool, { schema });
+export const db = pool ? drizzle(pool, { schema }) : null;

@@ -15,7 +15,12 @@ import {
   users,
 } from './schema.ts';
 import { DEMO_DOVE_SEED_FLAG_ID, demoDoveProduct } from '../data/demoProduct.ts';
-import { initialProducts } from '../data/mockData.ts';
+import {
+  initialCategories,
+  initialOrders,
+  initialProducts,
+  initialSiteContent,
+} from '../data/mockData.ts';
 import type {
   Category,
   CustomerInfo,
@@ -31,6 +36,42 @@ import type {
 } from '../types/store.ts';
 
 const INITIAL_ADMIN_EMAIL = 'lamoudiisra@gmail.com';
+const PRIMARY_ADMIN_ID = 'primary';
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 5;
+
+// In-memory fallback used ONLY when DATABASE_URL is not configured (e.g., preview without DB)
+const memCategories: Category[] = [...initialCategories];
+const memProducts: Product[] = [...initialProducts];
+const memOrders: Order[] = [...initialOrders];
+let memSiteContent: SiteContent = { ...initialSiteContent };
+const memMessages: CustomerMessage[] = [];
+const memCustomers: Array<{
+  id: number;
+  fullName: string;
+  phone: string;
+  state: string;
+  city: string;
+  address: string;
+  createdAt: Date;
+  updatedAt: Date;
+}> = [];
+let memAdminCredential: {
+  id: string;
+  passwordHash: string;
+  role: string;
+  tokenVersion: number;
+  createdAt: Date;
+  updatedAt: Date;
+} | null = null;
+const memSessions = new Map<
+  string,
+  { credentialId: string; role: string; tokenVersion: number; expiresAt: Date }
+>();
+const memLoginAttempts = new Map<
+  string,
+  { failedCount: number; firstFailedAt: Date; lockedUntil?: Date }
+>();
 
 function wrapDbError(context: string, error: unknown): never {
   console.error(`[DB:${context}]`, error);
@@ -64,9 +105,7 @@ function mapProductRow(
   variantRows?: Array<typeof productVariants.$inferSelect>
 ): Product {
   const mappedVariants = variantRows
-    ? [...variantRows]
-        .sort((a, b) => a.sortOrder - b.sortOrder)
-        .map(mapVariantRow)
+    ? [...variantRows].sort((a, b) => a.sortOrder - b.sortOrder).map(mapVariantRow)
     : [];
   const hasRich = mappedVariants.length > 0;
   return {
@@ -97,6 +136,7 @@ function mapProductRow(
 }
 
 export async function ensureVaselineRexonaDoveSeed(): Promise<void> {
+  if (!db) return;
   try {
     await db
       .insert(categories)
@@ -176,11 +216,10 @@ export async function ensureVaselineRexonaDoveSeed(): Promise<void> {
 }
 
 export async function ensureVariantSchemaAndDemoSeed(): Promise<void> {
+  if (!db) return;
   try {
-    // Seed Vaseline, Rexona, and Dove initial collection
     await ensureVaselineRexonaDoveSeed();
 
-    // Safe additive DDL: never touches or deletes existing products/data
     await db.execute(
       sql`ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "is_demo" boolean NOT NULL DEFAULT false`
     );
@@ -235,7 +274,6 @@ export async function ensureVariantSchemaAndDemoSeed(): Promise<void> {
       )
     `);
 
-    // Seed the Dove Deodorant demo product strictly once so deleting it stays permanent
     const flagRows = await db
       .select({ id: siteContentTable.id })
       .from(siteContentTable)
@@ -251,7 +289,6 @@ export async function ensureVariantSchemaAndDemoSeed(): Promise<void> {
       .limit(1);
 
     if (existingDemo.length === 0) {
-      // Check target category exists before linking FK
       const catCheck = await db
         .select({ id: categories.id })
         .from(categories)
@@ -303,7 +340,6 @@ export async function ensureVariantSchemaAndDemoSeed(): Promise<void> {
       });
     }
 
-    // Store internal marker using site_content id to avoid re-seeding after admin deletes the demo
     await db
       .insert(siteContentTable)
       .values({
@@ -318,6 +354,7 @@ export async function ensureVariantSchemaAndDemoSeed(): Promise<void> {
 }
 
 export async function ensureWhatsappNumberUpdate(): Promise<void> {
+  if (!db) return;
   const OLD_NUMBER = '213782296065';
   const NEW_NUMBER = '249964892079';
   try {
@@ -351,7 +388,43 @@ export async function ensureWhatsappNumberUpdate(): Promise<void> {
   }
 }
 
+export async function clearAllLoginAttemptsOnce(flagId: string): Promise<void> {
+  if (!db) {
+    memLoginAttempts.clear();
+    return;
+  }
+  try {
+    const existing = await db
+      .select({ id: siteContentTable.id })
+      .from(siteContentTable)
+      .where(eq(siteContentTable.id, flagId))
+      .limit(1);
+    if (existing.length > 0) return;
+
+    await db.delete(adminLoginAttempts);
+    await db
+      .insert(siteContentTable)
+      .values({
+        id: flagId,
+        data: { marker: 'reset' } as unknown as SiteContent,
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing();
+  } catch (error) {
+    console.error('[DB:clearAllLoginAttemptsOnce]', error);
+  }
+}
+
 export async function getOrCreateUser(uid: string, email: string) {
+  if (!db) {
+    return {
+      id: 1,
+      uid,
+      email: email.trim().toLowerCase(),
+      role: email.trim().toLowerCase() === INITIAL_ADMIN_EMAIL.toLowerCase() ? 'admin' : 'customer',
+      createdAt: new Date(),
+    };
+  }
   try {
     const normalizedEmail = email.trim().toLowerCase();
     const isInitialAdmin = normalizedEmail === INITIAL_ADMIN_EMAIL.toLowerCase();
@@ -391,6 +464,7 @@ export async function getOrCreateUser(uid: string, email: string) {
 }
 
 export async function listCategories(): Promise<Category[]> {
+  if (!db) return [...memCategories];
   try {
     const rows = await db
       .select()
@@ -403,6 +477,10 @@ export async function listCategories(): Promise<Category[]> {
 }
 
 export async function createCategory(cat: Category): Promise<Category> {
+  if (!db) {
+    memCategories.push(cat);
+    return cat;
+  }
   try {
     const [row] = await db
       .insert(categories)
@@ -425,6 +503,12 @@ export async function updateCategoryById(
   id: string,
   updates: Partial<Omit<Category, 'id'>>
 ): Promise<Category | null> {
+  if (!db) {
+    const idx = memCategories.findIndex((c) => c.id === id);
+    if (idx === -1) return null;
+    memCategories[idx] = { ...memCategories[idx], ...updates };
+    return memCategories[idx];
+  }
   try {
     const [row] = await db
       .update(categories)
@@ -444,6 +528,12 @@ export async function updateCategoryById(
 }
 
 export async function deleteCategoryById(id: string): Promise<boolean> {
+  if (!db) {
+    const idx = memCategories.findIndex((c) => c.id === id);
+    if (idx === -1) return false;
+    memCategories.splice(idx, 1);
+    return true;
+  }
   try {
     const deleted = await db
       .delete(categories)
@@ -456,6 +546,7 @@ export async function deleteCategoryById(id: string): Promise<boolean> {
 }
 
 export async function listProducts(): Promise<Product[]> {
+  if (!db) return [...memProducts];
   try {
     const rows = await db.select().from(products).orderBy(desc(products.createdAt));
     if (rows.length === 0) return [];
@@ -480,6 +571,10 @@ export async function listProducts(): Promise<Product[]> {
 }
 
 export async function createProduct(prod: Product): Promise<Product> {
+  if (!db) {
+    memProducts.unshift(prod);
+    return prod;
+  }
   try {
     const richVariants = Array.isArray(prod.variantOptions) ? prod.variantOptions : [];
     const hasRich = richVariants.length > 0;
@@ -546,6 +641,12 @@ export async function updateProductById(
   id: string,
   updates: Partial<Omit<Product, 'id'>>
 ): Promise<Product | null> {
+  if (!db) {
+    const idx = memProducts.findIndex((p) => p.id === id);
+    if (idx === -1) return null;
+    memProducts[idx] = { ...memProducts[idx], ...updates };
+    return memProducts[idx];
+  }
   try {
     return await db.transaction(async (tx) => {
       const hasVariantUpdate = updates.variantOptions !== undefined;
@@ -630,6 +731,7 @@ export async function updateProductById(
 }
 
 export async function getProductWithVariantsById(id: string): Promise<Product | null> {
+  if (!db) return memProducts.find((p) => p.id === id) ?? null;
   try {
     const [row] = await db.select().from(products).where(eq(products.id, id)).limit(1);
     if (!row) return null;
@@ -644,12 +746,35 @@ export async function getProductWithVariantsById(id: string): Promise<Product | 
   }
 }
 
-export async function collectAllReferencedImageUrls(excludeProductId?: string): Promise<Set<string>> {
+export async function collectAllReferencedImageUrls(
+  excludeProductId?: string
+): Promise<Set<string>> {
+  if (!db) {
+    const urls = new Set<string>();
+    for (const p of memProducts) {
+      if (excludeProductId && p.id === excludeProductId) continue;
+      if (p.image?.trim()) urls.add(p.image.trim());
+      if (Array.isArray(p.variantOptions)) {
+        for (const v of p.variantOptions) {
+          if (v.image?.trim()) urls.add(v.image.trim());
+        }
+      }
+    }
+    for (const c of memCategories) {
+      if (c.image?.trim()) urls.add(c.image.trim());
+    }
+    if (memSiteContent.heroImage?.trim()) urls.add(memSiteContent.heroImage.trim());
+    return urls;
+  }
+
   try {
     const urls = new Set<string>();
 
     const prodRows = excludeProductId
-      ? await db.select({ image: products.image }).from(products).where(ne(products.id, excludeProductId))
+      ? await db
+          .select({ image: products.image })
+          .from(products)
+          .where(ne(products.id, excludeProductId))
       : await db.select({ image: products.image }).from(products);
     for (const r of prodRows) {
       if (r.image && r.image.trim()) urls.add(r.image.trim());
@@ -682,6 +807,12 @@ export async function collectAllReferencedImageUrls(excludeProductId?: string): 
 }
 
 export async function deleteProductById(id: string): Promise<boolean> {
+  if (!db) {
+    const idx = memProducts.findIndex((p) => p.id === id);
+    if (idx === -1) return false;
+    memProducts.splice(idx, 1);
+    return true;
+  }
   try {
     const deleted = await db
       .delete(products)
@@ -694,6 +825,7 @@ export async function deleteProductById(id: string): Promise<boolean> {
 }
 
 export async function getSiteContent(): Promise<SiteContent | null> {
+  if (!db) return { ...memSiteContent };
   try {
     const rows = await db
       .select()
@@ -707,6 +839,10 @@ export async function getSiteContent(): Promise<SiteContent | null> {
 }
 
 export async function saveSiteContent(data: SiteContent): Promise<SiteContent> {
+  if (!db) {
+    memSiteContent = { ...data };
+    return memSiteContent;
+  }
   try {
     const [row] = await db
       .insert(siteContentTable)
@@ -723,6 +859,7 @@ export async function saveSiteContent(data: SiteContent): Promise<SiteContent> {
 }
 
 export async function listOrders(): Promise<Order[]> {
+  if (!db) return [...memOrders];
   try {
     const orderRows = await db.select().from(orders).orderBy(desc(orders.createdAt));
     if (orderRows.length === 0) return [];
@@ -770,6 +907,7 @@ export async function listOrders(): Promise<Order[]> {
 }
 
 export async function listCustomers() {
+  if (!db) return [...memCustomers];
   try {
     return await db.select().from(customers).orderBy(desc(customers.updatedAt));
   } catch (error) {
@@ -782,6 +920,46 @@ export async function createOrderFromCheckout(
   requestedItems: { productId: string; variant: string; quantity: number }[],
   clientRequestId?: string
 ): Promise<{ order: Order; deduplicated: boolean }> {
+  if (!db) {
+    const resolvedItems: OrderItem[] = [];
+    for (const item of requestedItems) {
+      const prod = memProducts.find((p) => p.id === item.productId);
+      if (!prod) continue;
+      const qty = Math.max(1, Math.min(99, Math.floor(item.quantity)));
+      resolvedItems.push({
+        productId: prod.id,
+        productName: prod.name,
+        variant: item.variant.trim() || prod.variants[0] || 'قياسي',
+        price: Number(prod.price),
+        quantity: qty,
+        image: prod.image,
+      });
+    }
+    if (resolvedItems.length === 0) throw new Error('NO_VALID_ITEMS');
+    const total = resolvedItems.reduce((sum, it) => sum + it.price * it.quantity, 0);
+    const newOrder: Order = {
+      id: `ord-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      orderNumber: `BR-${Math.floor(1000 + Math.random() * 9000)}`,
+      customer,
+      items: resolvedItems,
+      total,
+      status: 'new',
+      createdAt: new Date().toISOString(),
+    };
+    memOrders.unshift(newOrder);
+    memCustomers.unshift({
+      id: memCustomers.length + 1,
+      fullName: customer.fullName,
+      phone: customer.phone,
+      state: customer.state,
+      city: customer.city,
+      address: customer.address,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    return { order: newOrder, deduplicated: false };
+  }
+
   try {
     const cleanRequestId = clientRequestId?.trim() || null;
 
@@ -871,7 +1049,6 @@ export async function createOrderFromCheckout(
             throw err;
           }
 
-          // Atomic per-variant stock check and decrement
           const decremented = await tx
             .update(productVariants)
             .set({ stock: sql`${productVariants.stock} - ${qty}` })
@@ -891,7 +1068,9 @@ export async function createOrderFromCheckout(
 
           affectedProductIds.add(prod.id);
           const effectivePrice =
-            matchedVariant.price !== null && matchedVariant.price !== undefined && Number(matchedVariant.price) > 0
+            matchedVariant.price !== null &&
+            matchedVariant.price !== undefined &&
+            Number(matchedVariant.price) > 0
               ? Number(matchedVariant.price)
               : Number(prod.price);
 
@@ -924,17 +1103,13 @@ export async function createOrderFromCheckout(
         throw new Error('NO_VALID_ITEMS');
       }
 
-      // Sync parent product inStock flag for any product whose variant stock changed
       for (const prodId of affectedProductIds) {
         const remaining = await tx
           .select({ stock: productVariants.stock })
           .from(productVariants)
           .where(eq(productVariants.productId, prodId));
         const anyInStock = remaining.some((r) => r.stock > 0);
-        await tx
-          .update(products)
-          .set({ inStock: anyInStock })
-          .where(eq(products.id, prodId));
+        await tx.update(products).set({ inStock: anyInStock }).where(eq(products.id, prodId));
       }
 
       const total = resolvedItems.reduce((sum, it) => sum + it.price * it.quantity, 0);
@@ -1037,6 +1212,12 @@ export async function updateOrderStatusById(
   id: string,
   status: OrderStatus
 ): Promise<boolean> {
+  if (!db) {
+    const ord = memOrders.find((o) => o.id === id);
+    if (!ord) return false;
+    ord.status = status;
+    return true;
+  }
   try {
     const updated = await db
       .update(orders)
@@ -1058,6 +1239,19 @@ export async function createContactMessage(
   },
   clientRequestId?: string
 ): Promise<{ message: CustomerMessage; deduplicated: boolean }> {
+  if (!db) {
+    const msg: CustomerMessage = {
+      id: `msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      customerName: input.customerName.trim(),
+      phone: input.phone.trim(),
+      subject: input.subject.trim(),
+      message: input.message.trim(),
+      status: 'new',
+      createdAt: new Date().toISOString(),
+    };
+    memMessages.unshift(msg);
+    return { message: msg, deduplicated: false };
+  }
   try {
     const cleanRequestId = clientRequestId?.trim() || null;
 
@@ -1116,6 +1310,7 @@ export async function createContactMessage(
 }
 
 export async function listContactMessages(): Promise<CustomerMessage[]> {
+  if (!db) return [...memMessages];
   try {
     const rows = await db
       .select()
@@ -1139,6 +1334,12 @@ export async function updateContactMessageStatusById(
   id: string,
   status: MessageStatus
 ): Promise<boolean> {
+  if (!db) {
+    const m = memMessages.find((msg) => msg.id === id);
+    if (!m) return false;
+    m.status = status;
+    return true;
+  }
   try {
     const updated = await db
       .update(contactMessages)
@@ -1158,6 +1359,7 @@ export async function seedDatabase(
   seedSiteContent: SiteContent,
   forceReset = false
 ) {
+  if (!db) return;
   try {
     if (forceReset) {
       await db.delete(orderItems);
@@ -1293,11 +1495,8 @@ export async function seedDatabase(
   }
 }
 
-const PRIMARY_ADMIN_ID = 'primary';
-const LOGIN_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
-const LOGIN_MAX_FAILURES = 5;
-
 export async function getPrimaryAdminCredential() {
+  if (!db) return memAdminCredential;
   try {
     const rows = await db
       .select()
@@ -1311,6 +1510,18 @@ export async function getPrimaryAdminCredential() {
 }
 
 export async function bootstrapPrimaryAdminCredential(passwordHash: string): Promise<boolean> {
+  if (!db) {
+    if (memAdminCredential) return false;
+    memAdminCredential = {
+      id: PRIMARY_ADMIN_ID,
+      passwordHash,
+      role: 'admin',
+      tokenVersion: 1,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    return true;
+  }
   try {
     const inserted = await db
       .insert(adminCredentials)
@@ -1329,6 +1540,14 @@ export async function bootstrapPrimaryAdminCredential(passwordHash: string): Pro
 }
 
 export async function rotatePrimaryAdminPassword(newPasswordHash: string): Promise<boolean> {
+  if (!db) {
+    if (!memAdminCredential) return false;
+    memAdminCredential.passwordHash = newPasswordHash;
+    memAdminCredential.tokenVersion += 1;
+    memAdminCredential.updatedAt = new Date();
+    memSessions.clear();
+    return true;
+  }
   try {
     return await db.transaction(async (tx) => {
       const updated = await tx
@@ -1343,7 +1562,6 @@ export async function rotatePrimaryAdminPassword(newPasswordHash: string): Promi
 
       if (updated.length === 0) return false;
 
-      // Invalidate every existing session immediately across all devices
       await tx.delete(adminSessions).where(eq(adminSessions.credentialId, PRIMARY_ADMIN_ID));
       return true;
     });
@@ -1358,6 +1576,10 @@ export async function createAdminSession(
   tokenHash: string,
   expiresAt: Date
 ): Promise<void> {
+  if (!db) {
+    memSessions.set(tokenHash, { credentialId, role: 'admin', tokenVersion, expiresAt });
+    return;
+  }
   try {
     await db.delete(adminSessions).where(lt(adminSessions.expiresAt, new Date()));
     await db.insert(adminSessions).values({
@@ -1377,6 +1599,20 @@ export async function findValidAdminSession(tokenHash: string): Promise<{
   role: string;
   tokenVersion: number;
 } | null> {
+  if (!db) {
+    const session = memSessions.get(tokenHash);
+    if (!session || session.expiresAt.getTime() <= Date.now()) return null;
+    if (session.role !== 'admin') return null;
+    if (memAdminCredential && session.tokenVersion !== memAdminCredential.tokenVersion) {
+      return null;
+    }
+    return {
+      sessionId: tokenHash,
+      credentialId: session.credentialId,
+      role: session.role,
+      tokenVersion: session.tokenVersion,
+    };
+  }
   try {
     const now = new Date();
     const rows = await db
@@ -1390,12 +1626,7 @@ export async function findValidAdminSession(tokenHash: string): Promise<{
       })
       .from(adminSessions)
       .innerJoin(adminCredentials, eq(adminSessions.credentialId, adminCredentials.id))
-      .where(
-        and(
-          eq(adminSessions.id, tokenHash),
-          gt(adminSessions.expiresAt, now)
-        )
-      )
+      .where(and(eq(adminSessions.id, tokenHash), gt(adminSessions.expiresAt, now)))
       .limit(1);
 
     const row = rows[0];
@@ -1415,6 +1646,10 @@ export async function findValidAdminSession(tokenHash: string): Promise<{
 }
 
 export async function deleteAdminSession(tokenHash: string): Promise<void> {
+  if (!db) {
+    memSessions.delete(tokenHash);
+    return;
+  }
   try {
     await db.delete(adminSessions).where(eq(adminSessions.id, tokenHash));
   } catch (error) {
@@ -1427,6 +1662,24 @@ export async function getLoginAttemptStatus(ipKey: string): Promise<{
   retryAfterSeconds: number;
   failedCount: number;
 }> {
+  if (!db) {
+    const attempt = memLoginAttempts.get(ipKey);
+    if (!attempt) return { locked: false, retryAfterSeconds: 0, failedCount: 0 };
+    const nowMs = Date.now();
+    if (attempt.lockedUntil && attempt.lockedUntil.getTime() > nowMs) {
+      return {
+        locked: true,
+        retryAfterSeconds: Math.max(1, Math.ceil((attempt.lockedUntil.getTime() - nowMs) / 1000)),
+        failedCount: attempt.failedCount,
+      };
+    }
+    if (nowMs - attempt.firstFailedAt.getTime() > LOGIN_WINDOW_MS) {
+      memLoginAttempts.delete(ipKey);
+      return { locked: false, retryAfterSeconds: 0, failedCount: 0 };
+    }
+    return { locked: false, retryAfterSeconds: 0, failedCount: attempt.failedCount };
+  }
+
   try {
     const rows = await db
       .select()
@@ -1447,8 +1700,8 @@ export async function getLoginAttemptStatus(ipKey: string): Promise<{
       };
     }
 
-    // Window expired — treat as clean slate
     if (nowMs - row.firstFailedAt.getTime() > LOGIN_WINDOW_MS) {
+      await db.delete(adminLoginAttempts).where(eq(adminLoginAttempts.ipKey, ipKey));
       return { locked: false, retryAfterSeconds: 0, failedCount: 0 };
     }
 
@@ -1459,53 +1712,65 @@ export async function getLoginAttemptStatus(ipKey: string): Promise<{
 }
 
 export async function recordFailedLoginAttempt(ipKey: string): Promise<{
-  failedCount: number;
   locked: boolean;
   retryAfterSeconds: number;
+  failedCount: number;
 }> {
+  if (!db) {
+    const now = new Date();
+    const existing = memLoginAttempts.get(ipKey);
+    const withinWindow = existing && now.getTime() - existing.firstFailedAt.getTime() <= LOGIN_WINDOW_MS;
+    const failedCount = withinWindow ? existing.failedCount + 1 : 1;
+    const firstFailedAt = withinWindow ? existing.firstFailedAt : now;
+    const lockedUntil =
+      failedCount >= LOGIN_MAX_FAILURES ? new Date(now.getTime() + LOGIN_WINDOW_MS) : undefined;
+    memLoginAttempts.set(ipKey, { failedCount, firstFailedAt, lockedUntil });
+    return {
+      locked: Boolean(lockedUntil),
+      retryAfterSeconds: lockedUntil ? Math.ceil(LOGIN_WINDOW_MS / 1000) : 0,
+      failedCount,
+    };
+  }
+
   try {
     const now = new Date();
-    const nowMs = now.getTime();
-    const rows = await db
+    const existingRows = await db
       .select()
       .from(adminLoginAttempts)
       .where(eq(adminLoginAttempts.ipKey, ipKey))
       .limit(1);
-    const existing = rows[0];
+    const existing = existingRows[0];
+    const withinWindow =
+      existing && now.getTime() - existing.firstFailedAt.getTime() <= LOGIN_WINDOW_MS;
 
-    const windowExpired =
-      !existing ||
-      nowMs - existing.firstFailedAt.getTime() > LOGIN_WINDOW_MS ||
-      (existing.lockedUntil !== null && existing.lockedUntil.getTime() <= nowMs);
-
-    const nextCount = windowExpired ? 1 : existing.failedCount + 1;
-    const nextFirstFailedAt = windowExpired ? now : existing.firstFailedAt;
+    const failedCount = withinWindow ? existing.failedCount + 1 : 1;
+    const firstFailedAt = withinWindow ? existing.firstFailedAt : now;
     const lockedUntil =
-      nextCount >= LOGIN_MAX_FAILURES ? new Date(nowMs + LOGIN_WINDOW_MS) : null;
+      failedCount >= LOGIN_MAX_FAILURES ? new Date(now.getTime() + LOGIN_WINDOW_MS) : null;
 
     await db
       .insert(adminLoginAttempts)
       .values({
         ipKey,
-        failedCount: nextCount,
-        firstFailedAt: nextFirstFailedAt,
+        failedCount,
+        firstFailedAt,
         lockedUntil,
         updatedAt: now,
       })
       .onConflictDoUpdate({
         target: adminLoginAttempts.ipKey,
         set: {
-          failedCount: nextCount,
-          firstFailedAt: nextFirstFailedAt,
+          failedCount,
+          firstFailedAt,
           lockedUntil,
           updatedAt: now,
         },
       });
 
     return {
-      failedCount: nextCount,
       locked: Boolean(lockedUntil),
       retryAfterSeconds: lockedUntil ? Math.ceil(LOGIN_WINDOW_MS / 1000) : 0,
+      failedCount,
     };
   } catch (error) {
     wrapDbError('recordFailedLoginAttempt', error);
@@ -1513,32 +1778,13 @@ export async function recordFailedLoginAttempt(ipKey: string): Promise<{
 }
 
 export async function resetLoginAttempts(ipKey: string): Promise<void> {
+  if (!db) {
+    memLoginAttempts.delete(ipKey);
+    return;
+  }
   try {
     await db.delete(adminLoginAttempts).where(eq(adminLoginAttempts.ipKey, ipKey));
   } catch (error) {
     wrapDbError('resetLoginAttempts', error);
-  }
-}
-
-export async function clearAllLoginAttemptsOnce(markerId: string): Promise<void> {
-  try {
-    const existing = await db
-      .select({ id: siteContentTable.id })
-      .from(siteContentTable)
-      .where(eq(siteContentTable.id, markerId))
-      .limit(1);
-    if (existing.length > 0) return;
-
-    await db.delete(adminLoginAttempts);
-    await db
-      .insert(siteContentTable)
-      .values({
-        id: markerId,
-        data: { marker: 'cleared' } as unknown as SiteContent,
-        updatedAt: new Date(),
-      })
-      .onConflictDoNothing();
-  } catch (error) {
-    wrapDbError('clearAllLoginAttemptsOnce', error);
   }
 }

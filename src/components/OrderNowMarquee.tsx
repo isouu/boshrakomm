@@ -75,7 +75,7 @@ export function OrderNowMarquee() {
       />
 
       <a
-        href="#/products"
+        href="/products"
         aria-label="اكتشفي مجموعتنا الجديدة - تصفح جميع المنتجات"
         onClick={(e) => {
           e.preventDefault();

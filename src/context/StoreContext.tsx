@@ -125,12 +125,10 @@ interface StoreContextValue {
 
 const StoreContext = createContext<StoreContextValue | null>(null);
 
-function parseHashToRoute(): AppRoute {
-  if (typeof window === 'undefined') return { name: 'home' };
-  const raw = window.location.hash.replace(/^#/, '') || '/';
-  const [pathPart, queryPart] = raw.split('?');
-  const params = new URLSearchParams(queryPart || '');
-  const segments = pathPart.split('/').filter(Boolean);
+function parsePathToRoute(rawPath: string, rawSearch: string): AppRoute {
+  const cleanPath = rawPath || '/';
+  const params = new URLSearchParams(rawSearch || '');
+  const segments = cleanPath.split('/').filter(Boolean);
 
   if (segments.length === 0) return { name: 'home' };
   if (segments[0] === 'products') {
@@ -167,45 +165,58 @@ function parseHashToRoute(): AppRoute {
   return { name: 'not-found' };
 }
 
-function routeToHash(route: AppRoute): string {
+function parseLocationToRoute(): AppRoute {
+  if (typeof window === 'undefined') return { name: 'home' };
+  const rawHash = window.location.hash;
+  if (rawHash && rawHash.startsWith('#/')) {
+    const withoutHash = rawHash.slice(1);
+    const qIdx = withoutHash.indexOf('?');
+    const pathPart = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+    const queryPart = qIdx >= 0 ? withoutHash.slice(qIdx + 1) : '';
+    return parsePathToRoute(pathPart, queryPart);
+  }
+  return parsePathToRoute(window.location.pathname, window.location.search);
+}
+
+function routeToPath(route: AppRoute): string {
   switch (route.name) {
     case 'home':
-      return '#/';
+      return '/';
     case 'products': {
       const params = new URLSearchParams();
       if (route.categorySlug) params.set('category', route.categorySlug);
       if (route.brand) params.set('brand', route.brand);
       if (route.filter && route.filter !== 'all') params.set('filter', route.filter);
       const qs = params.toString();
-      return qs ? `#/products?${qs}` : '#/products';
+      return qs ? `/products?${qs}` : '/products';
     }
     case 'product':
-      return `#/product/${encodeURIComponent(route.slug)}`;
+      return `/product/${encodeURIComponent(route.slug)}`;
     case 'categories':
-      return '#/categories';
+      return '/categories';
     case 'wishlist':
-      return '#/wishlist';
+      return '/wishlist';
     case 'cart':
-      return '#/cart';
+      return '/cart';
     case 'checkout':
-      return '#/checkout';
+      return '/checkout';
     case 'about':
-      return '#/about';
+      return '/about';
     case 'contact':
-      return '#/contact';
+      return '/contact';
     case 'terms':
-      return '#/terms';
+      return '/terms';
     case 'faq':
-      return '#/faq';
+      return '/faq';
     case 'admin':
-      return '#/admin';
+      return '/admin';
     case 'not-found':
-      return '#/404';
+      return '/404';
   }
 }
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
-  const [route, setRoute] = useState<AppRoute>(() => parseHashToRoute());
+  const [route, setRoute] = useState<AppRoute>(() => parseLocationToRoute());
   const [isHydrating, setIsHydrating] = useState<boolean>(true);
   const [products, setProducts] = useState<Product[]>(initialProducts);
   const [categories, setCategories] = useState<Category[]>(initialCategories);
@@ -332,13 +343,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const onHashChange = () => {
-      setRoute(parseHashToRoute());
+    const syncRoute = () => {
+      setRoute(parseLocationToRoute());
       setActivePanel('none');
       scrollToTopSmooth();
     };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
   }, [scrollToTopSmooth]);
 
   const storageWarnedRef = useRef(false);
@@ -421,11 +436,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const navigate = useCallback(
     (next: AppRoute) => {
-      const targetHash = routeToHash(next);
+      const targetPath = routeToPath(next);
       setRoute(next);
       setActivePanel('none');
-      if (window.location.hash !== targetHash) {
-        window.location.hash = targetHash;
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (currentUrl !== targetPath) {
+        window.history.pushState(null, '', targetPath);
       }
       scrollToTopSmooth();
     },

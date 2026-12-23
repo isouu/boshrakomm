@@ -30,9 +30,11 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   private handleGoHome = () => {
     this.setState({ hasError: false });
     if (typeof window !== 'undefined') {
-      window.location.hash = '#/';
       if (this.props.scope === 'app') {
-        window.location.reload();
+        window.location.assign('/');
+      } else {
+        window.history.pushState(null, '', '/');
+        window.dispatchEvent(new PopStateEvent('popstate'));
       }
     }
   };
