@@ -78,6 +78,7 @@ export const customers = pgTable('customers', {
 export const orders = pgTable('orders', {
   id: text('id').primaryKey(),
   orderNumber: text('order_number').notNull().unique(),
+  clientRequestId: text('client_request_id'),
   customerId: integer('customer_id').references(() => customers.id, { onDelete: 'set null' }),
   customerFullName: text('customer_full_name').notNull(),
   customerPhone: text('customer_phone').notNull(),
@@ -88,6 +89,17 @@ export const orders = pgTable('orders', {
   customerNotes: text('customer_notes'),
   total: doublePrecision('total').notNull(),
   status: text('status').notNull().default('new'), // 'new' | 'confirmed' | 'processing' | 'shipped' | 'completed' | 'cancelled'
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const contactMessages = pgTable('contact_messages', {
+  id: text('id').primaryKey(),
+  clientRequestId: text('client_request_id'),
+  customerName: text('customer_name').notNull(),
+  phone: text('phone').notNull(),
+  subject: text('subject').notNull().default(''),
+  message: text('message').notNull(),
+  status: text('status').notNull().default('new'), // 'new' | 'read' | 'replied'
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

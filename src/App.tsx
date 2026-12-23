@@ -10,7 +10,6 @@ import { AdminPage } from './pages/AdminPage';
 import { CartPage } from './pages/CartPage';
 import { CategoriesPage } from './pages/CategoriesPage';
 import { CheckoutPage } from './pages/CheckoutPage';
-import { ContactPage } from './pages/ContactPage';
 import { FaqPage } from './pages/FaqPage';
 import { HomePage } from './pages/HomePage';
 import { NotFoundPage } from './pages/NotFoundPage';
@@ -45,7 +44,7 @@ function AppShell() {
       case 'about':
         return <AboutPage />;
       case 'contact':
-        return <ContactPage />;
+        return <HomePage />;
       case 'terms':
         return <TermsPage />;
       case 'faq':

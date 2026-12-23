@@ -9,7 +9,6 @@ import React, {
 } from 'react';
 import {
   initialCategories,
-  initialOrders,
   initialProducts,
   initialSiteContent,
 } from '../data/mockData';
@@ -23,11 +22,14 @@ import {
   hasRichVariants,
   isVariantAvailable,
 } from '../utils/variants';
+import { formatPiecesArabic } from '../utils/format';
 import type {
   AppRoute,
   CartItem,
   Category,
   CustomerInfo,
+  CustomerMessage,
+  MessageStatus,
   Order,
   OrderStatus,
   Product,
@@ -51,6 +53,7 @@ interface StoreContextValue {
   products: Product[];
   categories: Category[];
   orders: Order[];
+  messages: CustomerMessage[];
   siteContent: SiteContent;
   cart: CartItem[];
   cartCount: number;
@@ -69,27 +72,33 @@ interface StoreContextValue {
   dismissToast: () => void;
   // Cart actions
   addToCart: (product: Product, variant?: string, quantity?: number, openDrawer?: boolean) => void;
+  addMultipleToCart: (
+    entries: { product: Product; variant: string; quantity: number }[],
+    openDrawer?: boolean
+  ) => void;
   orderNow: (product: Product, variant?: string, quantity?: number) => void;
+  orderMultipleNow: (entries: { product: Product; variant: string; quantity: number }[]) => void;
   updateCartQuantity: (productId: string, variant: string, quantity: number) => void;
   removeFromCart: (productId: string, variant: string) => void;
   clearCart: () => void;
   // Wishlist actions
   toggleWishlist: (productId: string) => void;
   isInWishlist: (productId: string) => boolean;
-  // Order actions
-  placeOrder: (customer: CustomerInfo) => Order;
-  updateOrderStatus: (orderId: string, status: OrderStatus) => void;
+  // Order & Message actions
+  placeOrder: (customer: CustomerInfo, clientRequestId?: string) => Promise<Order>;
+  updateOrderStatus: (orderId: string, status: OrderStatus) => Promise<boolean>;
+  updateMessageStatus: (messageId: string, status: MessageStatus) => Promise<boolean>;
   // Admin Product CRUD
-  addProduct: (product: Omit<Product, 'id' | 'createdAt'>) => Product;
-  updateProduct: (id: string, updates: Partial<Omit<Product, 'id'>>) => void;
-  deleteProduct: (id: string) => void;
+  addProduct: (product: Omit<Product, 'id' | 'createdAt'>) => Promise<Product | null>;
+  updateProduct: (id: string, updates: Partial<Omit<Product, 'id'>>) => Promise<boolean>;
+  deleteProduct: (id: string) => Promise<boolean>;
   // Admin Category CRUD
-  addCategory: (category: Omit<Category, 'id'>) => Category;
-  updateCategory: (id: string, updates: Partial<Omit<Category, 'id'>>) => void;
-  deleteCategory: (id: string) => void;
+  addCategory: (category: Omit<Category, 'id'>) => Promise<Category | null>;
+  updateCategory: (id: string, updates: Partial<Omit<Category, 'id'>>) => Promise<boolean>;
+  deleteCategory: (id: string) => Promise<boolean>;
   // Admin Site Content
-  updateSiteContent: (updates: Partial<SiteContent>) => void;
-  resetDemoData: () => void;
+  updateSiteContent: (updates: Partial<SiteContent>) => Promise<boolean>;
+  resetDemoData: () => Promise<boolean>;
   // Admin Auth (Password-only HttpOnly cookie session)
   isAdminAuthenticated: boolean;
   adminNeedsSetup: boolean;
@@ -201,6 +210,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [products, setProducts] = useState<Product[]>(initialProducts);
   const [categories, setCategories] = useState<Category[]>(initialCategories);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [messages, setMessages] = useState<CustomerMessage[]>([]);
   const [siteContent, setSiteContent] = useState<SiteContent>(initialSiteContent);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [wishlist, setWishlist] = useState<string[]>([]);
@@ -263,6 +273,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const syncAdminRecords = useCallback(async () => {
+    const [ordersRes, messagesRes] = await Promise.allSettled([
+      apiClient.fetchOrders(),
+      apiClient.fetchMessages(),
+    ]);
+    if (ordersRes.status === 'fulfilled') {
+      setOrders(ordersRes.value);
+    } else {
+      console.error('[BOSHRAKOM FetchOrders]', ordersRes.reason);
+    }
+    if (messagesRes.status === 'fulfilled') {
+      setMessages(messagesRes.value);
+    } else {
+      console.error('[BOSHRAKOM FetchMessages]', messagesRes.reason);
+    }
+  }, []);
+
   const refreshAdminAuthStatus = useCallback(async () => {
     setAuthChecking(true);
     try {
@@ -275,25 +302,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (status.authenticated) {
         setIsAdminAuthenticated(true);
         setAuthError('');
-        try {
-          const dbOrders = await apiClient.fetchOrders();
-          setOrders(dbOrders);
-        } catch (err) {
-          console.error('[BOSHRAKOM FetchOrders]', err);
-        }
+        await syncAdminRecords();
       } else {
         setIsAdminAuthenticated(false);
         setOrders([]);
+        setMessages([]);
       }
     } catch {
       setIsAdminAuthenticated(false);
       setOrders([]);
+      setMessages([]);
       setAdminDbUnavailable(true);
       setAdminStatusMessage('تعذّر التحقق من حالة حساب المدير حالياً.');
     } finally {
       setAuthChecking(false);
     }
-  }, []);
+  }, [syncAdminRecords]);
 
   // Verify HttpOnly session cookie with backend on boot
   useEffect(() => {
@@ -310,6 +334,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const onHashChange = () => {
       setRoute(parseHashToRoute());
+      setActivePanel('none');
       scrollToTopSmooth();
     };
     window.addEventListener('hashchange', onHashChange);
@@ -337,11 +362,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!hydratedRef.current) return;
     handleSaveResult(storageService.saveCategories(categories));
   }, [categories, handleSaveResult]);
-
-  useEffect(() => {
-    if (!hydratedRef.current) return;
-    handleSaveResult(storageService.saveOrders(orders));
-  }, [orders, handleSaveResult]);
 
   useEffect(() => {
     if (!hydratedRef.current) return;
@@ -391,6 +411,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (activePanel === 'none') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector('[role="alertdialog"]')) return;
         setActivePanel('none');
       }
     };
@@ -421,6 +442,99 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [products]
   );
 
+  const cartRef = useRef<CartItem[]>(cart);
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
+
+  const addMultipleToCart = useCallback(
+    (entries: { product: Product; variant: string; quantity: number }[], openDrawer = false) => {
+      const validRequests = entries.filter((e) => e.quantity > 0);
+      if (validRequests.length === 0) return;
+
+      const nextCart = [...cartRef.current];
+      let addedVariantLines = 0;
+      let totalAddedQty = 0;
+      let cappedCount = 0;
+      let lastAddedLabel = '';
+      let firstUnavailable = '';
+
+      for (const entry of validRequests) {
+        const chosenVariant = entry.variant || getFirstAvailableVariantName(entry.product);
+        if (!isVariantAvailable(entry.product, chosenVariant)) {
+          if (!firstUnavailable) firstUnavailable = chosenVariant;
+          continue;
+        }
+        const maxStock = getEffectiveStock(entry.product, chosenVariant);
+        const idx = nextCart.findIndex(
+          (item) => item.productId === entry.product.id && item.variant === chosenVariant
+        );
+        if (idx >= 0) {
+          const currentQty = nextCart[idx].quantity;
+          const desired = currentQty + entry.quantity;
+          const clamped = maxStock !== null ? Math.min(desired, maxStock) : desired;
+          if (maxStock !== null && desired > maxStock) cappedCount += 1;
+          const delta = clamped - currentQty;
+          if (delta > 0) {
+            nextCart[idx] = { ...nextCart[idx], quantity: clamped };
+            addedVariantLines += 1;
+            totalAddedQty += delta;
+            lastAddedLabel = `${entry.product.name} — ${chosenVariant}`;
+          }
+        } else {
+          const initialQty = maxStock !== null ? Math.min(entry.quantity, maxStock) : entry.quantity;
+          if (maxStock !== null && entry.quantity > maxStock) cappedCount += 1;
+          if (initialQty > 0) {
+            nextCart.push({
+              productId: entry.product.id,
+              variant: chosenVariant,
+              quantity: initialQty,
+            });
+            addedVariantLines += 1;
+            totalAddedQty += initialQty;
+            lastAddedLabel = `${entry.product.name} — ${chosenVariant}`;
+          }
+        }
+      }
+
+      if (addedVariantLines === 0) {
+        showToast(
+          firstUnavailable
+            ? `الخيار «${firstUnavailable}» غير متوفر حالياً`
+            : 'تم بلوغ الحد الأقصى المتوفر في المخزون للخيارات المختارة',
+          'rose'
+        );
+        return;
+      }
+
+      cartRef.current = nextCart;
+      setCart(nextCart);
+
+      if (addedVariantLines === 1 && cappedCount === 0) {
+        showToast(`تمت إضافة «${lastAddedLabel}» للسلة`, 'plum');
+      } else if (cappedCount > 0) {
+        showToast(
+          `تمت إضافة ${formatPiecesArabic(totalAddedQty)} للسلة (تم تعديل بعض الكميات حسب المتوفر)`,
+          'gold'
+        );
+      } else {
+        const typesLabel =
+          addedVariantLines === 2
+            ? 'نوعين'
+            : addedVariantLines <= 10
+            ? `${addedVariantLines} أنواع`
+            : `${addedVariantLines} نوعاً`;
+        showToast(
+          `تمت إضافة ${typesLabel} للسلة (${formatPiecesArabic(totalAddedQty)})`,
+          'plum'
+        );
+      }
+
+      if (openDrawer) setActivePanel('cart');
+    },
+    [showToast]
+  );
+
   const addToCart = useCallback(
     (product: Product, variant?: string, quantity = 1, openDrawer = false) => {
       const chosenVariant = variant || getFirstAvailableVariantName(product);
@@ -434,30 +548,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       const maxStock = getEffectiveStock(product, chosenVariant);
+      const nextCart = [...cartRef.current];
+      const idx = nextCart.findIndex(
+        (item) => item.productId === product.id && item.variant === chosenVariant
+      );
       let blockedByStock = false;
-      setCart((prev) => {
-        const idx = prev.findIndex(
-          (item) => item.productId === product.id && item.variant === chosenVariant
-        );
-        if (idx >= 0) {
-          const desired = prev[idx].quantity + quantity;
-          const clamped = maxStock !== null ? Math.min(desired, maxStock) : desired;
-          if (maxStock !== null && desired > maxStock) {
-            blockedByStock = true;
-          }
-          if (clamped === prev[idx].quantity) return prev;
-          const next = [...prev];
-          next[idx] = { ...next[idx], quantity: clamped };
-          return next;
+      if (idx >= 0) {
+        const desired = nextCart[idx].quantity + quantity;
+        const clamped = maxStock !== null ? Math.min(desired, maxStock) : desired;
+        if (maxStock !== null && desired > maxStock) blockedByStock = true;
+        if (clamped !== nextCart[idx].quantity) {
+          nextCart[idx] = { ...nextCart[idx], quantity: clamped };
         }
+      } else {
         const initialQty = maxStock !== null ? Math.min(quantity, maxStock) : quantity;
-        if (maxStock !== null && quantity > maxStock) {
-          blockedByStock = true;
+        if (maxStock !== null && quantity > maxStock) blockedByStock = true;
+        if (initialQty > 0) {
+          nextCart.push({ productId: product.id, variant: chosenVariant, quantity: initialQty });
         }
-        return [...prev, { productId: product.id, variant: chosenVariant, quantity: initialQty }];
-      });
+      }
+      cartRef.current = nextCart;
+      setCart(nextCart);
       if (blockedByStock && maxStock !== null) {
-        showToast(`الحد الأقصى المتوفر لـ «${chosenVariant}» هو ${maxStock} قطعة`, 'rose');
+        showToast(`الحد الأقصى المتوفر لـ «${chosenVariant}» هو ${formatPiecesArabic(maxStock)}`, 'rose');
       } else {
         showToast(
           hasRichVariants(product)
@@ -469,6 +582,53 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (openDrawer) setActivePanel('cart');
     },
     [showToast]
+  );
+
+  const orderMultipleNow = useCallback(
+    (entries: { product: Product; variant: string; quantity: number }[]) => {
+      const validRequests = entries.filter((e) => e.quantity > 0);
+      if (validRequests.length === 0) return;
+
+      const nextCart = [...cartRef.current];
+      let addedCount = 0;
+      let anyCapped = false;
+
+      for (const entry of validRequests) {
+        const chosenVariant = entry.variant || getFirstAvailableVariantName(entry.product);
+        if (!isVariantAvailable(entry.product, chosenVariant)) continue;
+        const maxStock = getEffectiveStock(entry.product, chosenVariant);
+        const clampedQty = maxStock !== null ? Math.min(entry.quantity, maxStock) : entry.quantity;
+        if (maxStock !== null && entry.quantity > maxStock) anyCapped = true;
+        if (clampedQty <= 0) continue;
+
+        const idx = nextCart.findIndex(
+          (item) => item.productId === entry.product.id && item.variant === chosenVariant
+        );
+        if (idx >= 0) {
+          nextCart[idx] = { ...nextCart[idx], quantity: clampedQty };
+        } else {
+          nextCart.push({
+            productId: entry.product.id,
+            variant: chosenVariant,
+            quantity: clampedQty,
+          });
+        }
+        addedCount += 1;
+      }
+
+      if (addedCount === 0) {
+        showToast('الخيارات المختارة غير متوفرة حالياً', 'rose');
+        return;
+      }
+
+      if (anyCapped) {
+        showToast('تم ضبط بعض الكميات للحد الأقصى المتوفر في المخزون', 'gold');
+      }
+      cartRef.current = nextCart;
+      setCart(nextCart);
+      navigate({ name: 'checkout' });
+    },
+    [navigate, showToast]
   );
 
   const orderNow = useCallback(
@@ -484,14 +644,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       const maxStock = getEffectiveStock(product, chosenVariant);
-      const initialQty = maxStock !== null ? Math.min(quantity, maxStock) : quantity;
-      setCart((prev) => {
-        const exists = prev.some(
-          (item) => item.productId === product.id && item.variant === chosenVariant
-        );
-        if (exists) return prev;
-        return [...prev, { productId: product.id, variant: chosenVariant, quantity: initialQty }];
-      });
+      const clampedQty = maxStock !== null ? Math.min(quantity, maxStock) : quantity;
+      if (maxStock !== null && quantity > maxStock) {
+        showToast(`الكمية المتوفرة لـ «${chosenVariant}» هي ${formatPiecesArabic(maxStock)} فقط`, 'rose');
+      }
+      const nextCart = [...cartRef.current];
+      const idx = nextCart.findIndex(
+        (item) => item.productId === product.id && item.variant === chosenVariant
+      );
+      if (idx >= 0) {
+        nextCart[idx] = { ...nextCart[idx], quantity: clampedQty };
+      } else {
+        nextCart.push({ productId: product.id, variant: chosenVariant, quantity: clampedQty });
+      }
+      cartRef.current = nextCart;
+      setCart(nextCart);
       navigate({ name: 'checkout' });
     },
     [navigate, showToast]
@@ -527,7 +694,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const maxStock = prod ? getEffectiveStock(prod, variant) : null;
       const clampedQty = maxStock !== null ? Math.min(quantity, maxStock) : quantity;
       if (maxStock !== null && quantity > maxStock) {
-        showToast(`الكمية المتوفرة لـ «${variant}» هي ${maxStock} قطعة فقط`, 'rose');
+        showToast(`الكمية المتوفرة لـ «${variant}» هي ${formatPiecesArabic(maxStock)} فقط`, 'rose');
       }
       setCart((prev) =>
         prev.map((item) =>
@@ -567,7 +734,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
-  const clearCart = useCallback(() => setCart([]), []);
+  const clearCart = useCallback(() => {
+    cartRef.current = [];
+    setCart([]);
+  }, []);
 
   const toggleWishlist = useCallback(
     (productId: string) => {
@@ -610,248 +780,417 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return Array.from(set);
   }, [products]);
 
-  const placeOrder = useCallback(
-    (customer: CustomerInfo): Order => {
-      const orderItems = cart
-        .map((item) => {
-          const prod = products.find((p) => p.id === item.productId);
-          if (!prod) return null;
-          return {
-            productId: prod.id,
-            productName: prod.name,
-            variant: item.variant,
-            price: getEffectiveUnitPrice(prod, item.variant),
-            quantity: item.quantity,
-            image: getEffectiveImage(prod, item.variant),
+  const handleAdminApiError = useCallback(
+    (err: unknown, fallbackMessage: string) => {
+      const status =
+        err && typeof err === 'object' && 'status' in err
+          ? (err as { status?: number }).status
+          : undefined;
+      if (status === 401) {
+        setIsAdminAuthenticated(false);
+        setOrders([]);
+        setMessages([]);
+        setAuthError('انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً.');
+        showToast('انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً', 'rose');
+        return;
+      }
+      const msg = err instanceof Error && err.message ? err.message : fallbackMessage;
+      showToast(msg, 'rose');
+    },
+    [showToast]
+  );
+
+  // Real-Time Admin SSE Stream: active ONLY while authenticated inside Admin Dashboard
+  const sseRef = useRef<EventSource | null>(null);
+  useEffect(() => {
+    if (!isAdminAuthenticated || route.name !== 'admin' || typeof EventSource === 'undefined') {
+      if (sseRef.current) {
+        sseRef.current.close();
+        sseRef.current = null;
+      }
+      return;
+    }
+
+    let disposed = false;
+    let reconnectAttempt = 0;
+    let hadDisconnect = false;
+    let reconnectTimer: number | null = null;
+    let fallbackPollTimer: number | null = null;
+
+    const clearTimers = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (fallbackPollTimer !== null) {
+        window.clearInterval(fallbackPollTimer);
+        fallbackPollTimer = null;
+      }
+    };
+
+    const startFallbackPolling = () => {
+      if (fallbackPollTimer !== null) return;
+      fallbackPollTimer = window.setInterval(() => {
+        if (disposed || document.visibilityState !== 'visible') return;
+        void syncAdminRecords();
+      }, 25_000);
+    };
+
+    const connect = () => {
+      if (disposed) return;
+
+      // Prevent duplicate SSE connections
+      if (sseRef.current) {
+        sseRef.current.close();
+        sseRef.current = null;
+      }
+
+      const es = new EventSource('/api/admin/events', { withCredentials: true });
+      sseRef.current = es;
+
+      es.addEventListener('connected', () => {
+        if (disposed) return;
+        const wasDisconnected = hadDisconnect;
+        reconnectAttempt = 0;
+        hadDisconnect = false;
+        if (fallbackPollTimer !== null) {
+          window.clearInterval(fallbackPollTimer);
+          fallbackPollTimer = null;
+        }
+        if (wasDisconnected) {
+          void syncAdminRecords();
+        }
+      });
+
+      es.addEventListener('order:created', (event) => {
+        if (disposed) return;
+        try {
+          const incoming = JSON.parse((event as MessageEvent<string>).data) as Order;
+          if (!incoming?.id) return;
+          setOrders((prev) => (prev.some((o) => o.id === incoming.id) ? prev : [incoming, ...prev]));
+          showToast(`وصل طلب جديد رقم ${incoming.orderNumber}`, 'gold');
+        } catch {
+          // Ignore malformed SSE payload
+        }
+      });
+
+      es.addEventListener('order:updated', (event) => {
+        if (disposed) return;
+        try {
+          const payload = JSON.parse((event as MessageEvent<string>).data) as {
+            id?: string;
+            status?: OrderStatus;
           };
-        })
-        .filter((x): x is NonNullable<typeof x> => x !== null);
+          if (!payload?.id || !payload?.status) return;
+          setOrders((prev) =>
+            prev.map((ord) => (ord.id === payload.id ? { ...ord, status: payload.status! } : ord))
+          );
+        } catch {
+          // Ignore malformed SSE payload
+        }
+      });
 
-      const total = orderItems.reduce((sum, it) => sum + it.price * it.quantity, 0);
-      const nextNum = 1043 + orders.length;
-      const newOrder: Order = {
-        id: `ord-${Date.now()}`,
-        orderNumber: `BR-${nextNum}`,
-        customer,
-        items: orderItems,
-        total,
-        status: 'new',
-        createdAt: new Date().toISOString(),
+      es.addEventListener('message:created', (event) => {
+        if (disposed) return;
+        try {
+          const incoming = JSON.parse((event as MessageEvent<string>).data) as CustomerMessage;
+          if (!incoming?.id) return;
+          setMessages((prev) => (prev.some((m) => m.id === incoming.id) ? prev : [incoming, ...prev]));
+          showToast(`رسالة جديدة من ${incoming.customerName}`, 'plum');
+        } catch {
+          // Ignore malformed SSE payload
+        }
+      });
+
+      es.addEventListener('message:updated', (event) => {
+        if (disposed) return;
+        try {
+          const payload = JSON.parse((event as MessageEvent<string>).data) as {
+            id?: string;
+            status?: MessageStatus;
+          };
+          if (!payload?.id || !payload?.status) return;
+          setMessages((prev) =>
+            prev.map((m) => (m.id === payload.id ? { ...m, status: payload.status! } : m))
+          );
+        } catch {
+          // Ignore malformed SSE payload
+        }
+      });
+
+      es.addEventListener('catalog:updated', () => {
+        if (disposed) return;
+        apiClient
+          .fetchStorefront()
+          .then((fresh) => {
+            if (disposed) return;
+            if (Array.isArray(fresh.products)) setProducts(fresh.products);
+            if (Array.isArray(fresh.categories)) setCategories(fresh.categories);
+            if (fresh.siteContent) setSiteContent(fresh.siteContent);
+          })
+          .catch(() => undefined);
+      });
+
+      es.onerror = () => {
+        if (disposed) return;
+        hadDisconnect = true;
+        es.close();
+        if (sseRef.current === es) {
+          sseRef.current = null;
+        }
+        startFallbackPolling();
+
+        // Check session validity periodically on repeated reconnect failures
+        if (reconnectAttempt >= 2) {
+          apiClient
+            .verifyAdmin()
+            .catch((err) => {
+              const status =
+                err && typeof err === 'object' && 'status' in err
+                  ? (err as { status?: number }).status
+                  : undefined;
+              if (status === 401 && !disposed) {
+                setIsAdminAuthenticated(false);
+                setOrders([]);
+                setMessages([]);
+                setAuthError('انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً.');
+              }
+            });
+        }
+
+        const baseDelay = Math.min(30_000, 2000 * 2 ** Math.min(reconnectAttempt, 4));
+        const jitter = Math.floor(Math.random() * 800);
+        reconnectAttempt += 1;
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          connect();
+        }, baseDelay + jitter);
       };
-      setOrders((prev) => [newOrder, ...prev]);
-      showToast(`تم تجهيز الطلب رقم ${newOrder.orderNumber}`, 'gold');
+    };
 
-      // Persist customer & order to PostgreSQL backend (atomically checks & decrements variant stock)
+    connect();
+
+    return () => {
+      disposed = true;
+      clearTimers();
+      if (sseRef.current) {
+        sseRef.current.close();
+        sseRef.current = null;
+      }
+    };
+  }, [isAdminAuthenticated, route.name, showToast, syncAdminRecords]);
+
+  const placeOrder = useCallback(
+    async (customer: CustomerInfo, clientRequestId?: string): Promise<Order> => {
       const checkoutItems = cart.map((it) => ({
         productId: it.productId,
         variant: it.variant,
         quantity: it.quantity,
       }));
-      apiClient
-        .createOrder(customer, checkoutItems)
-        .then((savedOrder) => {
-          setOrders((prev) => [savedOrder, ...prev.filter((o) => o.id !== newOrder.id)]);
-          // Refresh storefront products so updated per-variant stock reflects immediately
-          apiClient
-            .fetchStorefront()
-            .then((fresh) => {
-              if (Array.isArray(fresh.products) && fresh.products.length > 0) {
-                setProducts(fresh.products);
-              }
-            })
-            .catch(() => undefined);
-        })
-        .catch((err) => {
-          console.error('[BOSHRAKOM Order Persist]', err);
-          if (err instanceof Error && err.message) {
-            showToast(err.message, 'rose');
-          }
-        });
+      const savedOrder = await apiClient.createOrder(customer, checkoutItems, clientRequestId);
+      if (isAdminAuthenticated) {
+        setOrders((prev) => [savedOrder, ...prev.filter((o) => o.id !== savedOrder.id)]);
+      }
+      showToast(`تم تأكيد وحفظ الطلب رقم ${savedOrder.orderNumber}`, 'gold');
 
-      return newOrder;
+      // Refresh storefront products so updated per-variant stock reflects immediately
+      apiClient
+        .fetchStorefront()
+        .then((fresh) => {
+          if (Array.isArray(fresh.products) && fresh.products.length > 0) {
+            setProducts(fresh.products);
+          }
+        })
+        .catch(() => undefined);
+
+      return savedOrder;
     },
-    [cart, orders.length, products, showToast]
+    [cart, isAdminAuthenticated, showToast]
   );
 
   const updateOrderStatus = useCallback(
-    (orderId: string, status: OrderStatus) => {
+    async (orderId: string, status: OrderStatus): Promise<boolean> => {
+      if (!isAdminAuthenticated) return false;
+      const previous = orders.find((o) => o.id === orderId)?.status;
       setOrders((prev) => prev.map((ord) => (ord.id === orderId ? { ...ord, status } : ord)));
-      showToast('تم تحديث حالة الطلب', 'plum');
-      if (isAdminAuthenticated) {
-        apiClient.updateOrderStatus(orderId, status).catch((err) => {
-          console.error('[BOSHRAKOM UpdateOrderStatus]', err);
-          showToast('تعذّر حفظ حالة الطلب في قاعدة البيانات', 'rose');
-        });
+      try {
+        await apiClient.updateOrderStatus(orderId, status);
+        showToast('تم تحديث حالة الطلب', 'plum');
+        return true;
+      } catch (err) {
+        console.error('[BOSHRAKOM UpdateOrderStatus]', err);
+        if (previous) {
+          setOrders((prev) => prev.map((ord) => (ord.id === orderId ? { ...ord, status: previous } : ord)));
+        }
+        handleAdminApiError(err, 'تعذّر حفظ حالة الطلب في قاعدة البيانات');
+        return false;
       }
     },
-    [isAdminAuthenticated, showToast]
+    [handleAdminApiError, isAdminAuthenticated, orders, showToast]
+  );
+
+  const updateMessageStatus = useCallback(
+    async (messageId: string, status: MessageStatus): Promise<boolean> => {
+      if (!isAdminAuthenticated) return false;
+      const previous = messages.find((m) => m.id === messageId)?.status;
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, status } : m)));
+      try {
+        await apiClient.updateMessageStatus(messageId, status);
+        showToast('تم تحديث حالة الرسالة', 'plum');
+        return true;
+      } catch (err) {
+        console.error('[BOSHRAKOM UpdateMessageStatus]', err);
+        if (previous) {
+          setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, status: previous } : m)));
+        }
+        handleAdminApiError(err, 'تعذّر تحديث حالة الرسالة');
+        return false;
+      }
+    },
+    [handleAdminApiError, isAdminAuthenticated, messages, showToast]
   );
 
   const addProduct = useCallback(
-    (product: Omit<Product, 'id' | 'createdAt'>): Product => {
-      const tempId = `prod-${Date.now()}`;
-      const created: Product = {
-        ...product,
-        id: tempId,
-        createdAt: new Date().toISOString().slice(0, 10),
-      };
-      setProducts((prev) => [created, ...prev]);
-      showToast(`تمت إضافة المنتج «${created.name}»`, 'gold');
-      if (isAdminAuthenticated) {
-        apiClient
-          .createProduct(product)
-          .then((saved) => {
-            setProducts((prev) => prev.map((p) => (p.id === tempId ? saved : p)));
-          })
-          .catch((err) => {
-            console.error('[BOSHRAKOM CreateProduct]', err);
-            setProducts((prev) => prev.filter((p) => p.id !== tempId));
-            showToast('تعذّر حفظ المنتج في قاعدة البيانات', 'rose');
-          });
+    async (product: Omit<Product, 'id' | 'createdAt'>): Promise<Product | null> => {
+      if (!isAdminAuthenticated) return null;
+      try {
+        const saved = await apiClient.createProduct(product);
+        setProducts((prev) => [saved, ...prev]);
+        showToast(`تمت إضافة المنتج «${saved.name}»`, 'gold');
+        return saved;
+      } catch (err) {
+        console.error('[BOSHRAKOM CreateProduct]', err);
+        handleAdminApiError(err, 'تعذّر حفظ المنتج في قاعدة البيانات');
+        return null;
       }
-      return created;
     },
-    [isAdminAuthenticated, showToast]
+    [handleAdminApiError, isAdminAuthenticated, showToast]
   );
 
   const updateProduct = useCallback(
-    (id: string, updates: Partial<Omit<Product, 'id'>>) => {
-      setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, ...updates } : p)));
-      showToast('تم حفظ تعديلات المنتج', 'plum');
-      if (isAdminAuthenticated) {
-        apiClient
-          .updateProduct(id, updates)
-          .then((saved) => {
-            setProducts((prev) => prev.map((p) => (p.id === id ? saved : p)));
-          })
-          .catch((err) => {
-            console.error('[BOSHRAKOM UpdateProduct]', err);
-            showToast('تعذّر تحديث المنتج في قاعدة البيانات', 'rose');
-          });
+    async (id: string, updates: Partial<Omit<Product, 'id'>>): Promise<boolean> => {
+      if (!isAdminAuthenticated) return false;
+      try {
+        const saved = await apiClient.updateProduct(id, updates);
+        setProducts((prev) => prev.map((p) => (p.id === id ? saved : p)));
+        showToast('تم حفظ تعديلات المنتج', 'plum');
+        return true;
+      } catch (err) {
+        console.error('[BOSHRAKOM UpdateProduct]', err);
+        handleAdminApiError(err, 'تعذّر تحديث المنتج في قاعدة البيانات');
+        return false;
       }
     },
-    [isAdminAuthenticated, showToast]
+    [handleAdminApiError, isAdminAuthenticated, showToast]
   );
 
   const deleteProduct = useCallback(
-    (id: string) => {
-      const backup = products.find((p) => p.id === id);
-      setProducts((prev) => prev.filter((p) => p.id !== id));
-      setCart((prev) => prev.filter((c) => c.productId !== id));
-      setWishlist((prev) => prev.filter((w) => w !== id));
-      showToast('تم حذف المنتج', 'rose');
-      if (isAdminAuthenticated) {
-        apiClient.deleteProduct(id).catch((err) => {
-          console.error('[BOSHRAKOM DeleteProduct]', err);
-          if (backup) setProducts((prev) => [backup, ...prev]);
-          showToast('تعذّر حذف المنتج من قاعدة البيانات', 'rose');
-        });
+    async (id: string): Promise<boolean> => {
+      if (!isAdminAuthenticated) return false;
+      try {
+        await apiClient.deleteProduct(id);
+        setProducts((prev) => prev.filter((p) => p.id !== id));
+        setCart((prev) => prev.filter((c) => c.productId !== id));
+        setWishlist((prev) => prev.filter((w) => w !== id));
+        showToast('تم حذف المنتج', 'rose');
+        return true;
+      } catch (err) {
+        console.error('[BOSHRAKOM DeleteProduct]', err);
+        handleAdminApiError(err, 'تعذّر حذف المنتج');
+        return false;
       }
     },
-    [isAdminAuthenticated, products, showToast]
+    [handleAdminApiError, isAdminAuthenticated, showToast]
   );
 
   const addCategory = useCallback(
-    (category: Omit<Category, 'id'>): Category => {
-      const tempId = `cat-${Date.now()}`;
-      const created: Category = { ...category, id: tempId };
-      setCategories((prev) => [...prev, created]);
-      showToast(`تمت إضافة تصنيف «${created.name}»`, 'gold');
-      if (isAdminAuthenticated) {
-        apiClient
-          .createCategory(category)
-          .then((saved) => {
-            setCategories((prev) => prev.map((c) => (c.id === tempId ? saved : c)));
-          })
-          .catch((err) => {
-            console.error('[BOSHRAKOM CreateCategory]', err);
-            setCategories((prev) => prev.filter((c) => c.id !== tempId));
-            showToast('تعذّر حفظ التصنيف في قاعدة البيانات', 'rose');
-          });
+    async (category: Omit<Category, 'id'>): Promise<Category | null> => {
+      if (!isAdminAuthenticated) return null;
+      try {
+        const saved = await apiClient.createCategory(category);
+        setCategories((prev) => [...prev, saved]);
+        showToast(`تمت إضافة تصنيف «${saved.name}»`, 'gold');
+        return saved;
+      } catch (err) {
+        console.error('[BOSHRAKOM CreateCategory]', err);
+        handleAdminApiError(err, 'تعذّر حفظ التصنيف في قاعدة البيانات');
+        return null;
       }
-      return created;
     },
-    [isAdminAuthenticated, showToast]
+    [handleAdminApiError, isAdminAuthenticated, showToast]
   );
 
   const updateCategory = useCallback(
-    (id: string, updates: Partial<Omit<Category, 'id'>>) => {
-      setCategories((prev) => prev.map((c) => (c.id === id ? { ...c, ...updates } : c)));
-      showToast('تم تحديث التصنيف', 'plum');
-      if (isAdminAuthenticated) {
-        apiClient
-          .updateCategory(id, updates)
-          .then((saved) => {
-            setCategories((prev) => prev.map((c) => (c.id === id ? saved : c)));
-          })
-          .catch((err) => {
-            console.error('[BOSHRAKOM UpdateCategory]', err);
-            showToast('تعذّر تحديث التصنيف في قاعدة البيانات', 'rose');
-          });
+    async (id: string, updates: Partial<Omit<Category, 'id'>>): Promise<boolean> => {
+      if (!isAdminAuthenticated) return false;
+      try {
+        const saved = await apiClient.updateCategory(id, updates);
+        setCategories((prev) => prev.map((c) => (c.id === id ? saved : c)));
+        showToast('تم تحديث التصنيف', 'plum');
+        return true;
+      } catch (err) {
+        console.error('[BOSHRAKOM UpdateCategory]', err);
+        handleAdminApiError(err, 'تعذّر تحديث التصنيف في قاعدة البيانات');
+        return false;
       }
     },
-    [isAdminAuthenticated, showToast]
+    [handleAdminApiError, isAdminAuthenticated, showToast]
   );
 
   const deleteCategory = useCallback(
-    (id: string) => {
-      const backup = categories.find((c) => c.id === id);
-      setCategories((prev) => prev.filter((c) => c.id !== id));
-      showToast('تم حذف التصنيف', 'rose');
-      if (isAdminAuthenticated) {
-        apiClient.deleteCategory(id).catch((err) => {
-          console.error('[BOSHRAKOM DeleteCategory]', err);
-          if (backup) setCategories((prev) => [...prev, backup]);
-          showToast('تعذّر حذف التصنيف من قاعدة البيانات', 'rose');
-        });
+    async (id: string): Promise<boolean> => {
+      if (!isAdminAuthenticated) return false;
+      try {
+        await apiClient.deleteCategory(id);
+        setCategories((prev) => prev.filter((c) => c.id !== id));
+        setProducts((prev) => prev.map((p) => (p.categoryId === id ? { ...p, categoryId: '' } : p)));
+        showToast('تم حذف التصنيف', 'rose');
+        return true;
+      } catch (err) {
+        console.error('[BOSHRAKOM DeleteCategory]', err);
+        handleAdminApiError(err, 'تعذّر حذف التصنيف من قاعدة البيانات');
+        return false;
       }
     },
-    [categories, isAdminAuthenticated, showToast]
+    [handleAdminApiError, isAdminAuthenticated, showToast]
   );
 
   const updateSiteContent = useCallback(
-    (updates: Partial<SiteContent>) => {
-      setSiteContent((prev) => ({ ...prev, ...updates }));
-      showToast('تم حفظ محتوى الموقع', 'gold');
-      if (isAdminAuthenticated) {
-        apiClient
-          .updateSiteContent(updates)
-          .then((saved) => setSiteContent(saved))
-          .catch((err) => {
-            console.error('[BOSHRAKOM UpdateSiteContent]', err);
-            showToast('تعذّر حفظ محتوى الموقع في قاعدة البيانات', 'rose');
-          });
+    async (updates: Partial<SiteContent>): Promise<boolean> => {
+      if (!isAdminAuthenticated) return false;
+      try {
+        const saved = await apiClient.updateSiteContent(updates);
+        setSiteContent(saved);
+        showToast('تم حفظ محتوى الموقع', 'gold');
+        return true;
+      } catch (err) {
+        console.error('[BOSHRAKOM UpdateSiteContent]', err);
+        handleAdminApiError(err, 'تعذّر حفظ محتوى الموقع في قاعدة البيانات');
+        return false;
       }
     },
-    [isAdminAuthenticated, showToast]
+    [handleAdminApiError, isAdminAuthenticated, showToast]
   );
 
-  const resetDemoData = useCallback(() => {
-    storageService.clearAllDemoData();
-    setCart([]);
-    setWishlist([]);
-    if (isAdminAuthenticated) {
-      apiClient
-        .resetDatabase()
-        .then((data) => {
-          setProducts(data.products);
-          setCategories(data.categories);
-          setOrders(data.orders);
-          setSiteContent(data.siteContent);
-          showToast('تمت استعادة البيانات الافتراضية في قاعدة البيانات', 'plum');
-        })
-        .catch((err) => {
-          console.error('[BOSHRAKOM ResetDatabase]', err);
-          showToast('تعذّر استعادة البيانات في قاعدة البيانات', 'rose');
-        });
-      return;
+  const resetDemoData = useCallback(async (): Promise<boolean> => {
+    if (!isAdminAuthenticated) return false;
+    try {
+      const data = await apiClient.resetDatabase();
+      storageService.clearAllDemoData();
+      setCart([]);
+      setWishlist([]);
+      setProducts(data.products);
+      setCategories(data.categories);
+      setOrders(data.orders);
+      setSiteContent(data.siteContent);
+      showToast('تمت استعادة البيانات الافتراضية في قاعدة البيانات', 'plum');
+      return true;
+    } catch (err) {
+      console.error('[BOSHRAKOM ResetDatabase]', err);
+      handleAdminApiError(err, 'تعذّر استعادة البيانات في قاعدة البيانات');
+      return false;
     }
-    setProducts(initialProducts);
-    setCategories(initialCategories);
-    setOrders(initialOrders);
-    setSiteContent(initialSiteContent);
-    showToast('تمت استعادة البيانات الافتراضية', 'plum');
-  }, [isAdminAuthenticated, showToast]);
+  }, [handleAdminApiError, isAdminAuthenticated, showToast]);
 
   const setupAdminAccount = useCallback(
     async (password: string, confirmPassword: string): Promise<boolean> => {
@@ -863,8 +1202,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setAdminNeedsSetup(false);
         setAdminDbUnavailable(false);
         setAdminStatusMessage('');
-        const dbOrders = await apiClient.fetchOrders();
-        setOrders(dbOrders);
+        await syncAdminRecords();
         showToast('تم إنشاء حساب المدير بنجاح', 'gold');
         return true;
       } catch (err) {
@@ -876,7 +1214,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setAuthLoading(false);
       }
     },
-    [showToast]
+    [showToast, syncAdminRecords]
   );
 
   const loginAdminWithPassword = useCallback(
@@ -888,8 +1226,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setIsAdminAuthenticated(true);
         setAdminNeedsSetup(false);
         setAdminDbUnavailable(false);
-        const dbOrders = await apiClient.fetchOrders();
-        setOrders(dbOrders);
+        await syncAdminRecords();
         showToast('مرحباً بك في لوحة إدارة المتجر', 'plum');
         return true;
       } catch (err) {
@@ -902,7 +1239,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setAuthLoading(false);
       }
     },
-    [showToast]
+    [showToast, syncAdminRecords]
   );
 
   const changeAdminPassword = useCallback(
@@ -920,6 +1257,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         // Backend invalidated all sessions — require immediate re-login
         setIsAdminAuthenticated(false);
         setOrders([]);
+        setMessages([]);
         setAuthError('');
         showToast(res.message, 'gold');
         return { ok: true, message: res.message };
@@ -930,6 +1268,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (status === 401 && message.includes('انتهت الجلسة')) {
           setIsAdminAuthenticated(false);
           setOrders([]);
+          setMessages([]);
         }
         return { ok: false, message };
       }
@@ -943,9 +1282,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Clear local UI state regardless of network failure
     }
+    if (sseRef.current) {
+      sseRef.current.close();
+      sseRef.current = null;
+    }
     setIsAdminAuthenticated(false);
     setAuthError('');
     setOrders([]);
+    setMessages([]);
     showToast('تم تسجيل الخروج', 'plum');
   }, [showToast]);
 
@@ -957,6 +1301,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       products,
       categories,
       orders,
+      messages,
       siteContent,
       cart,
       cartCount,
@@ -974,7 +1319,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       showToast,
       dismissToast,
       addToCart,
+      addMultipleToCart,
       orderNow,
+      orderMultipleNow,
       updateCartQuantity,
       removeFromCart,
       clearCart,
@@ -982,6 +1329,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       isInWishlist,
       placeOrder,
       updateOrderStatus,
+      updateMessageStatus,
       addProduct,
       updateProduct,
       deleteProduct,
@@ -1014,6 +1362,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       products,
       categories,
       orders,
+      messages,
       siteContent,
       cart,
       cartCount,
@@ -1029,7 +1378,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       showToast,
       dismissToast,
       addToCart,
+      addMultipleToCart,
       orderNow,
+      orderMultipleNow,
       updateCartQuantity,
       removeFromCart,
       clearCart,
@@ -1037,6 +1388,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       isInWishlist,
       placeOrder,
       updateOrderStatus,
+      updateMessageStatus,
       addProduct,
       updateProduct,
       deleteProduct,

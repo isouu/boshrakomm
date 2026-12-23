@@ -87,8 +87,9 @@ export function ProductCard({ product }: ProductCardProps) {
       <div className="flex min-w-0 flex-1 flex-col pt-2.5 sm:pt-3">
         <button
           type="button"
+          dir="rtl"
           onClick={() => navigate({ name: 'product', slug: product.slug })}
-          className="text-right text-[14px] font-semibold leading-snug text-[#1E1B1C] transition-colors duration-200 hover:text-[#29182B] sm:text-base line-clamp-2"
+          className="font-arabic pb-0.5 text-right text-[14px] font-semibold leading-[1.6] text-[#1E1B1C] transition-colors duration-200 hover:text-[#29182B] sm:text-base line-clamp-2"
         >
           {product.name}
         </button>
@@ -111,39 +112,41 @@ export function ProductCard({ product }: ProductCardProps) {
           </p>
         )}
 
-        {/* Action Buttons — Primary & Secondary, 44px minimum touch height */}
+        {/* Action Buttons — Primary & Secondary, generous Arabic line-height & padding */}
         <div className="mt-auto flex flex-col gap-2 pt-3">
           <button
             type="button"
+            dir="rtl"
             disabled={!orderable}
             onClick={() =>
               isRich
                 ? navigate({ name: 'product', slug: product.slug })
                 : orderNow(product, defaultVariant, 1)
             }
-            className={`inline-flex h-11 w-full min-w-0 items-center justify-center overflow-hidden rounded-lg px-2 text-[13px] font-semibold leading-none transition-colors duration-200 sm:px-3 sm:text-[15px] whitespace-nowrap ${
+            className={`font-arabic inline-flex min-h-[46px] w-full min-w-0 items-center justify-center rounded-lg px-3 py-2.5 text-center text-[14px] font-semibold leading-[1.6] transition-colors duration-200 sm:px-4 sm:text-[15px] ${
               orderable
                 ? 'bg-[#29182B] text-white hover:bg-[#3C253F]'
-                : 'cursor-not-allowed bg-[#FFFFFF] text-[#595456]'
+                : 'cursor-not-allowed bg-[#F5F4F5] text-[#595456]'
             }`}
           >
-            <span className="truncate">
+            <span className="block py-0.5 leading-[1.6]">
               {orderable ? (isRich ? 'اختر الرائحة' : 'اطلب الآن') : 'غير متوفر'}
             </span>
           </button>
 
           <button
             type="button"
+            dir="rtl"
             disabled={!orderable}
             onClick={() => addToCart(product, defaultVariant, 1, false)}
-            className={`inline-flex h-11 w-full min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-lg border px-1.5 text-[13px] font-medium leading-none transition-colors duration-200 sm:px-3 sm:text-sm whitespace-nowrap ${
+            className={`font-arabic inline-flex min-h-[46px] w-full min-w-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2.5 text-center text-[13.5px] font-medium leading-[1.6] transition-colors duration-200 sm:px-3.5 sm:text-sm ${
               orderable
-                ? 'border-[#D4D1D2] bg-white text-[#29182B] hover:border-[#29182B] hover:bg-[#FFFFFF]'
-                : 'cursor-not-allowed border-[#E5E5E5] bg-[#FFFFFF] text-[#595456]'
+                ? 'border-[#D4D1D2] bg-white text-[#29182B] hover:border-[#29182B] hover:bg-[#FAF8F9]'
+                : 'cursor-not-allowed border-[#E5E5E5] bg-[#F5F4F5] text-[#595456]'
             }`}
           >
-            <ShoppingBag className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" strokeWidth={1.8} />
-            <span className="truncate">أضف للسلة</span>
+            <ShoppingBag className="h-4 w-4 shrink-0" strokeWidth={1.8} />
+            <span className="block py-0.5 leading-[1.6]">أضف للسلة</span>
           </button>
         </div>
       </div>

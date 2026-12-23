@@ -34,9 +34,18 @@ export function ProductsPage() {
   const filteredProducts = useMemo(() => {
     const list = products.filter((product) => {
       const cat = categories.find((c) => c.id === product.categoryId);
+      const variantNames = product.variantOptions?.map((v) => v.name) ?? product.variants ?? [];
+      const notes = product.notes ?? [];
       if (
         !matchesArabicQuery(
-          [product.name, product.shortDescription, product.brand, cat?.name || ''],
+          [
+            product.name,
+            product.shortDescription,
+            product.brand,
+            cat?.name || '',
+            ...variantNames,
+            ...notes,
+          ],
           searchQuery
         )
       ) {

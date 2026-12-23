@@ -1,4 +1,13 @@
-import type { Category, CustomerInfo, Order, OrderStatus, Product, SiteContent } from '../types/store';
+import type {
+  Category,
+  CustomerInfo,
+  CustomerMessage,
+  MessageStatus,
+  Order,
+  OrderStatus,
+  Product,
+  SiteContent,
+} from '../types/store';
 
 export interface StorefrontPayload {
   products: Product[];
@@ -58,15 +67,37 @@ export const apiClient = {
 
   async createOrder(
     customer: CustomerInfo,
-    items: { productId: string; variant: string; quantity: number }[]
+    items: { productId: string; variant: string; quantity: number }[],
+    clientRequestId?: string
   ): Promise<Order> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (clientRequestId) {
+      headers['Idempotency-Key'] = clientRequestId;
+    }
     const res = await fetch('/api/orders', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ customer, items }),
+      headers,
+      body: JSON.stringify({ customer, items, ...(clientRequestId ? { clientRequestId } : {}) }),
     });
     const data = await parseJsonOrThrow<{ order: Order }>(res);
     return data.order;
+  },
+
+  async sendContactMessage(
+    payload: { customerName: string; phone: string; subject: string; message: string },
+    clientRequestId?: string
+  ): Promise<CustomerMessage> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (clientRequestId) {
+      headers['Idempotency-Key'] = clientRequestId;
+    }
+    const res = await fetch('/api/messages', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ...payload, ...(clientRequestId ? { clientRequestId } : {}) }),
+    });
+    const data = await parseJsonOrThrow<{ message: CustomerMessage }>(res);
+    return data.message;
   },
 
   async getAuthStatus(): Promise<AdminAuthStatus> {
@@ -131,6 +162,20 @@ export const apiClient = {
     await parseJsonOrThrow(res);
   },
 
+  async fetchMessages(): Promise<CustomerMessage[]> {
+    const res = await adminFetch('/api/messages');
+    const data = await parseJsonOrThrow<{ messages: CustomerMessage[] }>(res);
+    return data.messages;
+  },
+
+  async updateMessageStatus(id: string, status: MessageStatus): Promise<void> {
+    const res = await adminFetch(`/api/messages/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+    await parseJsonOrThrow(res);
+  },
+
   async createProduct(product: Omit<Product, 'id' | 'createdAt'>): Promise<Product> {
     const res = await adminFetch('/api/products', {
       method: 'POST',
@@ -149,11 +194,11 @@ export const apiClient = {
     return data.product;
   },
 
-  async deleteProduct(id: string): Promise<void> {
+  async deleteProduct(id: string): Promise<{ ok: boolean; deletedImagesCount?: number }> {
     const res = await adminFetch(`/api/products/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
-    await parseJsonOrThrow(res);
+    return parseJsonOrThrow<{ ok: boolean; deletedImagesCount?: number }>(res);
   },
 
   async createCategory(category: Omit<Category, 'id'>): Promise<Category> {

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { ArrowLeft, Search } from 'lucide-react';
 import { ProductCard } from '../components/ProductCard';
 import { CategoryGridSkeleton, ProductGridSkeleton } from '../components/ProductSkeleton';
 import { RevealOnScroll } from '../components/RevealOnScroll';
@@ -8,8 +8,16 @@ import { useStore } from '../context/StoreContext';
 import { matchesArabicQuery } from '../utils/arabicSearch';
 
 export function HomePage() {
-  const { isHydrating, products, categories, searchQuery, setSearchQuery, getCategoryById } =
-    useStore();
+  const {
+    isHydrating,
+    products,
+    categories,
+    searchQuery,
+    setSearchQuery,
+    getCategoryById,
+    siteContent,
+    navigate,
+  } = useStore();
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
 
   const visibleProducts = useMemo(() => {
@@ -18,8 +26,10 @@ export function HomePage() {
         return false;
       }
       const cat = getCategoryById(p.categoryId);
+      const variantNames = p.variantOptions?.map((v) => v.name) ?? p.variants ?? [];
+      const notes = p.notes ?? [];
       return matchesArabicQuery(
-        [p.name, p.shortDescription, p.brand, cat?.name || ''],
+        [p.name, p.shortDescription, p.brand, cat?.name || '', ...variantNames, ...notes],
         searchQuery
       );
     });
@@ -98,9 +108,11 @@ export function HomePage() {
               ? 'المنتجات'
               : categories.find((c) => c.id === selectedCategoryId)?.name || 'المنتجات'}
           </h2>
-          <span className="text-sm text-[#595456] tabular-nums">
-            {visibleProducts.length} منتج
-          </span>
+          {!isHydrating && (
+            <span className="text-sm text-[#595456] tabular-nums">
+              {visibleProducts.length} منتج
+            </span>
+          )}
         </div>
 
         <div className="mt-5">
@@ -132,6 +144,62 @@ export function HomePage() {
               ))}
             </div>
           )}
+        </div>
+      </section>
+
+      {/* 3. Connected Store Story & Featured Brands (synced with AdminContent) */}
+      <section className="mx-auto max-w-7xl px-3 pt-4 pb-8 sm:px-6 lg:px-8">
+        <div className="grid items-center gap-6 rounded-2xl border border-[#EAEAEA] bg-[#FAF8F9]/60 p-5 sm:p-8 lg:grid-cols-12">
+          <div className="min-w-0 lg:col-span-7">
+            <p className="text-xs font-semibold text-[#C5A059]">{siteContent.heroEyebrow}</p>
+            <h2 className="mt-2 text-2xl font-semibold leading-snug text-[#29182B]">
+              {siteContent.heroTitle}
+            </h2>
+            <p className="mt-2.5 text-sm leading-relaxed text-[#595456]">
+              {siteContent.heroSubtitle}
+            </p>
+            {siteContent.featuredBrands.length > 0 && (
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                {siteContent.featuredBrands.map((brand) => (
+                  <button
+                    key={brand}
+                    type="button"
+                    onClick={() => navigate({ name: 'products', brand, filter: 'all' })}
+                    dir="ltr"
+                    className="rounded-lg border border-[#EAEAEA] bg-white px-3 py-1.5 text-xs font-medium text-[#29182B] transition-colors hover:border-[#C5A059]"
+                  >
+                    {brand}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="mt-5 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => navigate({ name: 'products', filter: 'all' })}
+                className="inline-flex h-11 items-center gap-2 rounded-xl bg-[#29182B] px-5 text-sm font-semibold text-white hover:bg-[#3C253F]"
+              >
+                <span>{siteContent.heroCtaText || 'تسوق المجموعة'}</span>
+                <ArrowLeft className="h-4 w-4 shrink-0" />
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate({ name: 'about' })}
+                className="inline-flex h-11 items-center rounded-xl border border-[#D4D1D2] bg-white px-5 text-sm font-semibold text-[#29182B] hover:border-[#C5A059]"
+              >
+                قصتنا
+              </button>
+            </div>
+          </div>
+          <div className="lg:col-span-5">
+            <div className="aspect-[16/10] overflow-hidden rounded-xl border border-[#EAEAEA] bg-white">
+              <SafeImage
+                src={siteContent.heroImage}
+                alt={siteContent.brandName}
+                className="h-full w-full object-cover"
+              />
+            </div>
+          </div>
         </div>
       </section>
     </div>

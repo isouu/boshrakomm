@@ -3,7 +3,7 @@ import { STORE_CONFIG } from '../config/store';
 import { useStore } from '../context/StoreContext';
 
 export function TermsPage() {
-  const { navigate } = useStore();
+  const { navigate, siteContent } = useStore();
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-12 sm:px-6 lg:px-8 lg:py-16">
@@ -11,7 +11,7 @@ export function TermsPage() {
         <p className="text-xs font-semibold text-[#C5A059]">سياسة المتجر</p>
         <h1 className="mt-2 text-3xl font-semibold text-[#29182B]">الشروط والأحكام</h1>
         <p className="mt-2 text-sm leading-relaxed text-[#595456]">
-          نحرص في {STORE_CONFIG.brandName} ({STORE_CONFIG.arabicName}) على وضوح سياسات الطلب
+          نحرص في {siteContent.brandName || STORE_CONFIG.brandName} ({STORE_CONFIG.arabicName}) على وضوح سياسات الطلب
           والتوصيل لضمان تجربة مريحة وعادلة لجميع الزبائن.
         </p>
       </div>

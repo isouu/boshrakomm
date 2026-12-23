@@ -146,3 +146,123 @@ export async function uploadWebpBufferToCloudinary(
     publicId: result.public_id,
   };
 }
+
+export function extractCloudinaryPublicId(imageUrl: string): string | null {
+  const trimmed = typeof imageUrl === 'string' ? imageUrl.trim() : '';
+  if (!trimmed || !trimmed.startsWith('https://')) return null;
+  if (trimmed.includes('..') || /%2e/i.test(trimmed)) return null;
+
+  const { cloudName } = readCloudinaryCreds();
+  if (!cloudName) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:' || parsed.hostname !== 'res.cloudinary.com') {
+    return null;
+  }
+
+  const uploadPrefix = `/${cloudName}/image/upload/`;
+  if (!parsed.pathname.startsWith(uploadPrefix)) {
+    return null;
+  }
+
+  const restPath = parsed.pathname.slice(uploadPrefix.length);
+  if (!restPath) return null;
+
+  const rawSegments = restPath.split('/').filter(Boolean);
+  if (rawSegments.some((seg) => seg === '.' || seg === '..')) {
+    return null;
+  }
+
+  // Locate optional version segment (v123456...) or our app folder prefix
+  const versionIdx = rawSegments.findIndex((seg) => /^v\d+$/.test(seg));
+  let publicSegments: string[];
+  if (versionIdx >= 0 && versionIdx + 1 < rawSegments.length) {
+    publicSegments = rawSegments.slice(versionIdx + 1);
+  } else {
+    const boshrakomIdx = rawSegments.indexOf('boshrakom');
+    if (boshrakomIdx >= 0) {
+      publicSegments = rawSegments.slice(boshrakomIdx);
+    } else {
+      // Fallback: drop leading transformation segments (contain ',' or match param_val patterns before asset path)
+      let startIdx = 0;
+      while (
+        startIdx < rawSegments.length - 1 &&
+        (rawSegments[startIdx].includes(',') || /^[a-z]{1,3}_[^/]+$/.test(rawSegments[startIdx]))
+      ) {
+        startIdx += 1;
+      }
+      publicSegments = rawSegments.slice(startIdx);
+    }
+  }
+
+  if (publicSegments.length === 0) return null;
+
+  let joined: string;
+  try {
+    joined = decodeURIComponent(publicSegments.join('/'));
+  } catch {
+    return null;
+  }
+
+  // Strip trailing image extension (.webp, .jpg, .jpeg, .png, .gif, .avif, etc.)
+  const publicId = joined.replace(/\.[a-z0-9]{2,5}$/i, '').trim();
+  if (!publicId || publicId.includes('..') || !/^[a-zA-Z0-9/_-]+$/.test(publicId)) {
+    return null;
+  }
+
+  return publicId;
+}
+
+export async function deleteCloudinaryAssets(publicIds: string[]): Promise<{
+  deleted: string[];
+  notFound: string[];
+  failed: Array<{ publicId: string; error: string }>;
+}> {
+  configureCloudinaryClient();
+
+  const uniqueIds = Array.from(
+    new Set(
+      publicIds
+        .map((id) => id.trim())
+        .filter((id) => id && !id.includes('..') && /^[a-zA-Z0-9/_-]+$/.test(id))
+    )
+  );
+
+  const deleted: string[] = [];
+  const notFound: string[] = [];
+  const failed: Array<{ publicId: string; error: string }> = [];
+
+  for (const publicId of uniqueIds) {
+    try {
+      const res = (await cloudinary.uploader.destroy(publicId, {
+        resource_type: 'image',
+        invalidate: true,
+      })) as { result?: string } | undefined;
+
+      if (res?.result === 'ok') {
+        deleted.push(publicId);
+      } else if (res?.result === 'not found') {
+        notFound.push(publicId);
+      } else {
+        failed.push({
+          publicId,
+          error: `Unexpected Cloudinary destroy result: ${res?.result ?? 'empty'}`,
+        });
+      }
+    } catch (error) {
+      failed.push({
+        publicId,
+        error: extractSafeCloudinaryError(error),
+      });
+    }
+  }
+
+  return { deleted, notFound, failed };
+}
+

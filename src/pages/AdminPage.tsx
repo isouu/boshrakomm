@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  Mail,
   Package,
   RefreshCw,
   Settings2,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { AdminCategories } from '../components/admin/AdminCategories';
 import { AdminContent } from '../components/admin/AdminContent';
+import { AdminMessages } from '../components/admin/AdminMessages';
 import { AdminOrders } from '../components/admin/AdminOrders';
 import { AdminOverview } from '../components/admin/AdminOverview';
 import { AdminProducts } from '../components/admin/AdminProducts';
@@ -23,13 +25,14 @@ import { AdminSecuritySettings } from '../components/admin/AdminSecuritySettings
 import { BrandLogo } from '../components/BrandLogo';
 import { useStore } from '../context/StoreContext';
 
-type AdminTab = 'overview' | 'products' | 'categories' | 'orders' | 'content' | 'security';
+type AdminTab = 'overview' | 'products' | 'categories' | 'orders' | 'messages' | 'content' | 'security';
 
 const TABS: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'overview', label: 'لوحة المعلومات', icon: LayoutDashboard },
   { id: 'products', label: 'المنتجات', icon: Package },
   { id: 'categories', label: 'التصنيفات', icon: FolderKanban },
   { id: 'orders', label: 'الطلبات', icon: ShoppingCart },
+  { id: 'messages', label: 'الرسائل', icon: Mail },
   { id: 'content', label: 'محتوى الموقع', icon: Settings2 },
   { id: 'security', label: 'الأمان وكلمة المرور', icon: ShieldCheck },
 ];
@@ -48,11 +51,13 @@ export function AdminPage() {
     logoutAdminDemo,
     refreshAdminAuthStatus,
     orders,
+    messages,
     navigate,
     siteContent,
   } = useStore();
 
   const newOrdersCount = orders.filter((o) => o.status === 'new').length;
+  const newMessagesCount = messages.filter((m) => m.status === 'new').length;
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
   const [password, setPassword] = useState('');
@@ -60,6 +65,7 @@ export function AdminPage() {
   const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showSetupPassword, setShowSetupPassword] = useState(false);
+  const [showSetupConfirm, setShowSetupConfirm] = useState(false);
   const [localError, setLocalError] = useState('');
   const [reauthNotice, setReauthNotice] = useState('');
 
@@ -169,7 +175,7 @@ export function AdminPage() {
                     autoComplete="new-password"
                     value={setupPassword}
                     onChange={(e) => setSetupPassword(e.target.value)}
-                    placeholder="12 حرفاً على الأقل (كبيرة وصغيرة وأرقام ورمز)"
+                    placeholder="8 أحرف على الأقل"
                     className="h-11 w-full rounded-lg border border-[#EAEAEA] bg-white px-3 pl-10 text-sm text-[#1E1B1C] focus:border-[#C5A059] focus:outline-none"
                     required
                   />
@@ -188,19 +194,29 @@ export function AdminPage() {
                 <label className="block text-xs font-semibold text-[#29182B]">
                   تأكيد كلمة المرور الجديدة
                 </label>
-                <input
-                  type={showSetupPassword ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  value={setupConfirmPassword}
-                  onChange={(e) => setSetupConfirmPassword(e.target.value)}
-                  placeholder="أعد إدخال كلمة المرور"
-                  className="mt-1.5 h-11 w-full rounded-lg border border-[#EAEAEA] bg-white px-3 text-sm text-[#1E1B1C] focus:border-[#C5A059] focus:outline-none"
-                  required
-                />
+                <div className="relative mt-1.5">
+                  <input
+                    type={showSetupConfirm ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={setupConfirmPassword}
+                    onChange={(e) => setSetupConfirmPassword(e.target.value)}
+                    placeholder="أعد إدخال كلمة المرور"
+                    className="h-11 w-full rounded-lg border border-[#EAEAEA] bg-white px-3 pl-10 text-sm text-[#1E1B1C] focus:border-[#C5A059] focus:outline-none"
+                    required
+                  />
+                  <button
+                    type="button"
+                    aria-label={showSetupConfirm ? 'إخفاء تأكيد كلمة المرور' : 'إظهار تأكيد كلمة المرور'}
+                    onClick={() => setShowSetupConfirm((v) => !v)}
+                    className="absolute inset-y-0 left-0 flex items-center px-3 text-[#595456] hover:text-[#29182B]"
+                  >
+                    {showSetupConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
 
               <p className="rounded-lg border border-[#EAEAEA] bg-white px-3 py-2 text-[11px] leading-relaxed text-[#595456]">
-                المتطلبات: 12 حرفاً على الأقل، حرف كبير (A-Z)، حرف صغير (a-z)، رقم (0-9)، ورمز خاص (مثل ! @ # $).
+                الحد الأدنى المطلوب هو 8 أحرف، ويُوصى باستخدام مزيج من الحروف الكبيرة والصغيرة والأرقام والرموز لمزيد من الأمان.
               </p>
 
               <button
@@ -322,7 +338,13 @@ export function AdminPage() {
             {TABS.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
-              const showBadge = tab.id === 'orders' && newOrdersCount > 0;
+              const badgeCount =
+                tab.id === 'orders'
+                  ? newOrdersCount
+                  : tab.id === 'messages'
+                  ? newMessagesCount
+                  : 0;
+              const showBadge = badgeCount > 0;
               return (
                 <button
                   key={tab.id}
@@ -349,17 +371,13 @@ export function AdminPage() {
                         <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#2563EB] opacity-75" />
                         <span className="relative inline-flex h-2 w-2 rounded-full bg-[#2563EB]" />
                       </span>
-                      <span>{newOrdersCount}</span>
+                      <span>{badgeCount}</span>
                     </span>
                   )}
                 </button>
               );
             })}
           </nav>
-
-          <p className="mt-6 rounded-xl border border-[#EAEAEA] bg-white p-4 text-xs leading-relaxed text-[#595456]">
-            صلاحية الدخول: مدير المتجر (محمي بجلسة مشفّرة)
-          </p>
         </aside>
 
         {/* Active Panel */}
@@ -390,6 +408,28 @@ export function AdminPage() {
               </span>
             </button>
           )}
+          {newMessagesCount > 0 && activeTab !== 'messages' && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('messages');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className="mb-6 flex w-full flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E6D9BE] bg-[#FBF8F1] px-4 py-3 text-right transition-colors hover:border-[#C5A059] hover:bg-[#F5EFE0]"
+            >
+              <span className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#29182B]">
+                <Mail className="h-4 w-4 shrink-0 text-[#C5A059]" />
+                <span>
+                  {newMessagesCount === 1
+                    ? 'لديك رسالة عميل جديدة غير مقروءة'
+                    : `لديك ${newMessagesCount} رسائل عملاء جديدة`}
+                </span>
+              </span>
+              <span className="text-xs font-semibold text-[#29182B] underline underline-offset-4">
+                عرض الرسائل
+              </span>
+            </button>
+          )}
           {activeTab === 'overview' && (
             <AdminOverview
               onGoToTab={(tab) => {
@@ -411,6 +451,7 @@ export function AdminPage() {
               onClearInitialSelection={() => setPendingOrderId(null)}
             />
           )}
+          {activeTab === 'messages' && <AdminMessages />}
           {activeTab === 'content' && (
             <AdminContent
               onOpenSecurity={() => {

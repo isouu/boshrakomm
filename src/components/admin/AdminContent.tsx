@@ -24,6 +24,8 @@ export function AdminContent({ onOpenSecurity }: AdminContentProps) {
   const [heroUploading, setHeroUploading] = useState(false);
   const [heroUploadError, setHeroUploadError] = useState('');
   const [heroPublicId, setHeroPublicId] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   useEffect(() => {
     setDraft(siteContent);
@@ -74,13 +76,19 @@ export function AdminContent({ onOpenSecurity }: AdminContentProps) {
     reader.readAsDataURL(file);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving || heroUploading) return;
     const featuredBrands = brandsText
       .split(/[،,]/)
       .map((s) => s.trim())
       .filter(Boolean);
-    updateSiteContent({ ...draft, featuredBrands });
+    setSaving(true);
+    try {
+      await updateSiteContent({ ...draft, featuredBrands });
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -261,9 +269,10 @@ export function AdminContent({ onOpenSecurity }: AdminContentProps) {
 
         <button
           type="submit"
-          className="h-11 rounded-lg bg-[#29182B] px-8 text-sm font-semibold text-white transition-colors hover:bg-[#3C253F]"
+          disabled={saving || heroUploading}
+          className="h-11 rounded-lg bg-[#29182B] px-8 text-sm font-semibold text-white transition-colors hover:bg-[#3C253F] disabled:opacity-60"
         >
-          حفظ محتوى الموقع
+          {saving ? 'جاري الحفظ...' : 'حفظ محتوى الموقع'}
         </button>
       </form>
 
@@ -317,13 +326,21 @@ export function AdminContent({ onOpenSecurity }: AdminContentProps) {
       <ConfirmDialog
         open={confirmResetOpen}
         title="تأكيد استعادة البيانات الافتراضية"
-        description="سيؤدي هذا الإجراء إلى حذف جميع التعديلات والمنتجات والتصنيفات والطلبات المضافة محلياً واستعادة البيانات الافتراضية. هل تريد المتابعة؟"
-        confirmLabel="نعم، استعادة البيانات"
+        description="سيؤدي هذا الإجراء إلى حذف التعديلات الحالية في قاعدة البيانات واستعادة المنتجات والتصنيفات والطلبات الافتراضية. هل تريد المتابعة؟"
+        confirmLabel={resetting ? 'جاري الاستعادة...' : 'نعم، استعادة البيانات'}
         cancelLabel="إلغاء"
-        onCancel={() => setConfirmResetOpen(false)}
-        onConfirm={() => {
-          resetDemoData();
-          setConfirmResetOpen(false);
+        onCancel={() => {
+          if (!resetting) setConfirmResetOpen(false);
+        }}
+        onConfirm={async () => {
+          if (resetting) return;
+          setResetting(true);
+          try {
+            await resetDemoData();
+            setConfirmResetOpen(false);
+          } finally {
+            setResetting(false);
+          }
         }}
       />
     </div>

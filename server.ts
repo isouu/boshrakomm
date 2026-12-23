@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,8 +12,10 @@ import {
 import {
   bootstrapPrimaryAdminCredential,
   clearAllLoginAttemptsOnce,
+  collectAllReferencedImageUrls,
   createAdminSession,
   createCategory,
+  createContactMessage,
   createOrderFromCheckout,
   createProduct,
   deleteAdminSession,
@@ -23,8 +26,10 @@ import {
   findValidAdminSession,
   getLoginAttemptStatus,
   getPrimaryAdminCredential,
+  getProductWithVariantsById,
   getSiteContent,
   listCategories,
+  listContactMessages,
   listCustomers,
   listOrders,
   listProducts,
@@ -34,6 +39,7 @@ import {
   saveSiteContent,
   seedDatabase,
   updateCategoryById,
+  updateContactMessageStatusById,
   updateOrderStatusById,
   updateProductById,
 } from './src/db/repository.ts';
@@ -52,6 +58,8 @@ import {
   verifyPassword,
 } from './src/lib/adminAuth.ts';
 import {
+  deleteCloudinaryAssets,
+  extractCloudinaryPublicId,
   extractSafeCloudinaryError,
   getMissingCloudinaryVars,
   isCloudinaryConfigured,
@@ -60,11 +68,29 @@ import {
 } from './src/lib/cloudinary.ts';
 import { convertImageDataUrlToWebp } from './src/lib/imageProcessor.ts';
 import {
+  broadcastAdminEvent,
+  closeAdminSseBySessionHash,
+  closeAllAdminSseClients,
+  registerAdminSseClient,
+} from './src/lib/adminSse.ts';
+import {
+  getCachedByTag,
+  revalidateTag,
+  revalidateTags,
+} from './src/lib/storeCache.ts';
+import {
   requireAdminSession,
   requireCsrfProtection,
   type AuthRequest,
 } from './src/middleware/auth.ts';
-import type { Category, OrderStatus, Product, ProductVariant, SiteContent } from './src/types/store.ts';
+import type {
+  Category,
+  MessageStatus,
+  OrderStatus,
+  Product,
+  ProductVariant,
+  SiteContent,
+} from './src/types/store.ts';
 import { createSlug } from './src/utils/format.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -78,6 +104,41 @@ const VALID_ORDER_STATUSES = new Set<OrderStatus>([
   'completed',
   'cancelled',
 ]);
+
+const VALID_MESSAGE_STATUSES = new Set<MessageStatus>(['new', 'read', 'replied']);
+
+const inflightIdempotentRequests = new Map<string, Promise<unknown>>();
+
+function extractClientRequestId(req: express.Request): string | undefined {
+  const headerVal = req.get('Idempotency-Key')?.trim();
+  const bodyVal =
+    req.body &&
+    typeof req.body === 'object' &&
+    typeof (req.body as { clientRequestId?: unknown }).clientRequestId === 'string'
+      ? (req.body as { clientRequestId: string }).clientRequestId.trim()
+      : '';
+  const raw = headerVal || bodyVal;
+  if (!raw) return undefined;
+  return /^[a-zA-Z0-9_-]{8,80}$/.test(raw) ? raw : undefined;
+}
+
+function sendWithEtag(
+  req: express.Request,
+  res: express.Response,
+  etag: string,
+  cacheStatus: string,
+  payload: unknown
+): void {
+  res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+  res.setHeader('ETag', etag);
+  res.setHeader('X-Cache', cacheStatus);
+  const ifNoneMatch = req.get('If-None-Match');
+  if (ifNoneMatch && ifNoneMatch === etag) {
+    res.status(304).end();
+    return;
+  }
+  res.json(payload);
+}
 
 let initialSeedPromise: Promise<void> | null = null;
 async function ensureSeededOnce(): Promise<void> {
@@ -220,19 +281,31 @@ async function startServer() {
     });
   });
 
-  // Public Storefront Read (products, categories, site content only — no PII/orders)
-  app.get('/api/storefront', async (_req, res) => {
+  // Public Storefront Read (cached per tag with ETag 304 and automatic DB fallback; no PII/orders)
+  app.get('/api/storefront', async (req, res) => {
     try {
       await ensureSeededOnce();
-      const [dbProducts, dbCategories, dbContent] = await Promise.all([
-        listProducts(),
-        listCategories(),
-        getSiteContent(),
+      const [prodCached, catCached, contentCached] = await Promise.all([
+        getCachedByTag('products', listProducts),
+        getCachedByTag('categories', listCategories),
+        getCachedByTag('site-content', getSiteContent),
       ]);
-      res.json({
-        products: dbProducts,
-        categories: dbCategories,
-        siteContent: dbContent ?? initialSiteContent,
+      const combinedEtag = `"${crypto
+        .createHash('sha256')
+        .update(`${prodCached.etag}:${catCached.etag}:${contentCached.etag}`)
+        .digest('base64url')
+        .slice(0, 22)}"`;
+      const cacheStatus =
+        prodCached.cacheStatus === 'HIT' &&
+        catCached.cacheStatus === 'HIT' &&
+        contentCached.cacheStatus === 'HIT'
+          ? 'HIT'
+          : 'MISS';
+
+      sendWithEtag(req, res, combinedEtag, cacheStatus, {
+        products: prodCached.data,
+        categories: catCached.data,
+        siteContent: contentCached.data ?? initialSiteContent,
         cloudinaryEnabled: isCloudinaryConfigured(),
       });
     } catch (error) {
@@ -241,8 +314,44 @@ async function startServer() {
     }
   });
 
-  // Public Customer Checkout — persists customer & order with server-calculated prices
+  app.get('/api/products', async (req, res) => {
+    try {
+      await ensureSeededOnce();
+      const cached = await getCachedByTag('products', listProducts);
+      sendWithEtag(req, res, cached.etag, cached.cacheStatus, { products: cached.data });
+    } catch (error) {
+      console.error('[API GET /api/products]', error);
+      res.status(500).json({ error: 'تعذّر تحميل المنتجات حالياً.' });
+    }
+  });
+
+  app.get('/api/categories', async (req, res) => {
+    try {
+      await ensureSeededOnce();
+      const cached = await getCachedByTag('categories', listCategories);
+      sendWithEtag(req, res, cached.etag, cached.cacheStatus, { categories: cached.data });
+    } catch (error) {
+      console.error('[API GET /api/categories]', error);
+      res.status(500).json({ error: 'تعذّر تحميل التصنيفات حالياً.' });
+    }
+  });
+
+  app.get('/api/site-content', async (req, res) => {
+    try {
+      await ensureSeededOnce();
+      const cached = await getCachedByTag('site-content', getSiteContent);
+      sendWithEtag(req, res, cached.etag, cached.cacheStatus, {
+        siteContent: cached.data ?? initialSiteContent,
+      });
+    } catch (error) {
+      console.error('[API GET /api/site-content]', error);
+      res.status(500).json({ error: 'تعذّر تحميل محتوى المتجر حالياً.' });
+    }
+  });
+
+  // Public Customer Checkout — always reads & decrements live PostgreSQL stock/prices inside transaction
   app.post('/api/orders', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       await ensureSeededOnce();
       const body = req.body as {
@@ -292,11 +401,43 @@ async function startServer() {
         }))
         .filter((it) => it.productId.length > 0);
 
-      const created = await createOrderFromCheckout(
-        { fullName, phone, state, city, address, paymentMethod, notes },
-        cleanItems
-      );
-      res.status(201).json({ order: created });
+      const clientRequestId = extractClientRequestId(req);
+      const flightKey = clientRequestId ? `order:${clientRequestId}` : null;
+
+      let result: { order: Awaited<ReturnType<typeof createOrderFromCheckout>>['order']; deduplicated: boolean };
+      if (flightKey) {
+        let pending = inflightIdempotentRequests.get(flightKey) as
+          | Promise<{ order: Awaited<ReturnType<typeof createOrderFromCheckout>>['order']; deduplicated: boolean }>
+          | undefined;
+        if (!pending) {
+          pending = createOrderFromCheckout(
+            { fullName, phone, state, city, address, paymentMethod, notes },
+            cleanItems,
+            clientRequestId
+          );
+          inflightIdempotentRequests.set(flightKey, pending);
+        }
+        try {
+          result = await pending;
+        } finally {
+          if (inflightIdempotentRequests.get(flightKey) === pending) {
+            inflightIdempotentRequests.delete(flightKey);
+          }
+        }
+      } else {
+        result = await createOrderFromCheckout(
+          { fullName, phone, state, city, address, paymentMethod, notes },
+          cleanItems
+        );
+      }
+
+      if (!result.deduplicated) {
+        revalidateTag('products');
+        broadcastAdminEvent('order:created', result.order);
+        broadcastAdminEvent('catalog:updated', { tags: ['products'] });
+      }
+
+      res.status(result.deduplicated ? 200 : 201).json({ order: result.order });
     } catch (error) {
       if (error instanceof Error && error.message === 'NO_VALID_ITEMS') {
         res.status(400).json({ error: 'لم يتم العثور على منتجات صالحة في الطلب.' });
@@ -310,13 +451,74 @@ async function startServer() {
         const label = (error as Error & { variantName?: string }).variantName || '';
         res.status(409).json({
           error: label
-            ? `الكمية المطلوبة غير متوفرة حالياً للمتغير: ${label}.`
+            ? `الكمية المطلوبة غير متوفرة حالياً: ${label}.`
             : 'الكمية المطلوبة غير متوفرة حالياً في المخزون.',
         });
         return;
       }
       console.error('[API POST /api/orders]', error);
       res.status(500).json({ error: 'تعذّر حفظ الطلب حالياً.' });
+    }
+  });
+
+  // Public Customer Contact Message — saves to PostgreSQL first, then notifies Admin SSE
+  app.post('/api/messages', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      await ensureSeededOnce();
+      const body = req.body as Record<string, unknown>;
+      const customerName = typeof body?.customerName === 'string' ? body.customerName.trim() : '';
+      const phone = typeof body?.phone === 'string' ? body.phone.trim() : '';
+      const subject = typeof body?.subject === 'string' ? body.subject.trim().slice(0, 120) : '';
+      const message = typeof body?.message === 'string' ? body.message.trim() : '';
+
+      if (customerName.length < 2) {
+        res.status(400).json({ error: 'يرجى إدخال اسمك الكامل.' });
+        return;
+      }
+      if (phone.replace(/[^\d]/g, '').length < 9) {
+        res.status(400).json({ error: 'يرجى إدخال رقم هاتف صحيح (9 أرقام على الأقل).' });
+        return;
+      }
+      if (message.length < 5 || message.length > 2000) {
+        res.status(400).json({ error: 'يرجى كتابة نص الرسالة (5 أحرف على الأقل).' });
+        return;
+      }
+
+      const clientRequestId = extractClientRequestId(req);
+      const flightKey = clientRequestId ? `msg:${clientRequestId}` : null;
+
+      let result: Awaited<ReturnType<typeof createContactMessage>>;
+      if (flightKey) {
+        let pending = inflightIdempotentRequests.get(flightKey) as
+          | Promise<Awaited<ReturnType<typeof createContactMessage>>>
+          | undefined;
+        if (!pending) {
+          pending = createContactMessage(
+            { customerName, phone, subject, message },
+            clientRequestId
+          );
+          inflightIdempotentRequests.set(flightKey, pending);
+        }
+        try {
+          result = await pending;
+        } finally {
+          if (inflightIdempotentRequests.get(flightKey) === pending) {
+            inflightIdempotentRequests.delete(flightKey);
+          }
+        }
+      } else {
+        result = await createContactMessage({ customerName, phone, subject, message });
+      }
+
+      if (!result.deduplicated) {
+        broadcastAdminEvent('message:created', result.message);
+      }
+
+      res.status(result.deduplicated ? 200 : 201).json({ message: result.message });
+    } catch (error) {
+      console.error('[API POST /api/messages]', error);
+      res.status(500).json({ error: 'تعذّر إرسال الرسالة حالياً. يرجى المحاولة مجدداً.' });
     }
   });
 
@@ -473,12 +675,14 @@ async function startServer() {
     }
   });
 
-  // Logout: revoke session in DB and clear cookie
+  // Logout: revoke session in DB, close active SSE streams, and clear cookie
   app.post('/api/auth/logout', requireCsrfProtection, async (req, res) => {
     try {
       const rawToken = getAdminSessionCookie(req);
       if (rawToken) {
-        await deleteAdminSession(hashOpaqueToken(rawToken));
+        const tokenHash = hashOpaqueToken(rawToken);
+        closeAdminSseBySessionHash(tokenHash);
+        await deleteAdminSession(tokenHash);
       }
     } catch (error) {
       console.error('[API POST /api/auth/logout]', error instanceof Error ? error.message : 'Error');
@@ -557,6 +761,7 @@ async function startServer() {
       }
 
       clearAdminSessionCookie(res);
+      closeAllAdminSseClients();
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         ok: true,
@@ -577,8 +782,16 @@ async function startServer() {
     res.status(403).json({ error: 'التسجيل العام غير متاح.' });
   });
 
-  // Admin: Orders & Customers
+  // Admin: Protected Real-Time SSE Events Stream
+  app.get('/api/admin/events', requireAdminSession, (req: AuthRequest, res) => {
+    const rawToken = getAdminSessionCookie(req);
+    const sessionHash = rawToken ? hashOpaqueToken(rawToken) : req.adminSession?.sessionId || 'admin';
+    registerAdminSseClient(req, res, sessionHash);
+  });
+
+  // Admin: Orders, Messages & Customers (never cached in shared cache)
   app.get('/api/orders', requireAdminSession, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       await ensureSeededOnce();
       const rows = await listOrders();
@@ -590,6 +803,7 @@ async function startServer() {
   });
 
   app.patch('/api/orders/:id/status', requireAdminSession, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       const id = String(req.params['id'] || '');
       const status = req.body?.status as OrderStatus;
@@ -602,6 +816,7 @@ async function startServer() {
         res.status(404).json({ error: 'الطلب غير موجود.' });
         return;
       }
+      broadcastAdminEvent('order:updated', { id, status });
       res.json({ ok: true });
     } catch (error) {
       console.error('[API PATCH /api/orders/:id/status]', error);
@@ -609,7 +824,42 @@ async function startServer() {
     }
   });
 
+  app.get('/api/messages', requireAdminSession, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      await ensureSeededOnce();
+      const rows = await listContactMessages();
+      res.json({ messages: rows });
+    } catch (error) {
+      console.error('[API GET /api/messages]', error);
+      res.status(500).json({ error: 'تعذّر تحميل رسائل العملاء.' });
+    }
+  });
+
+  app.patch('/api/messages/:id/status', requireAdminSession, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const id = String(req.params['id'] || '');
+      const status = req.body?.status as MessageStatus;
+      if (!id || !VALID_MESSAGE_STATUSES.has(status)) {
+        res.status(400).json({ error: 'حالة الرسالة غير صالحة.' });
+        return;
+      }
+      const updated = await updateContactMessageStatusById(id, status);
+      if (!updated) {
+        res.status(404).json({ error: 'الرسالة غير موجودة.' });
+        return;
+      }
+      broadcastAdminEvent('message:updated', { id, status });
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('[API PATCH /api/messages/:id/status]', error);
+      res.status(500).json({ error: 'تعذّر تحديث حالة الرسالة.' });
+    }
+  });
+
   app.get('/api/customers', requireAdminSession, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       const rows = await listCustomers();
       res.json({ customers: rows });
@@ -686,12 +936,48 @@ async function startServer() {
       };
 
       const created = await createProduct(product);
+      revalidateTag('products');
+      broadcastAdminEvent('catalog:updated', { tags: ['products'] });
       res.status(201).json({ product: created });
     } catch (error) {
       console.error('[API POST /api/products]', error);
       res.status(500).json({ error: 'تعذّر إضافة المنتج.' });
     }
   });
+
+  const collectProductImageUrls = (prod: Product): string[] => {
+    const urls = new Set<string>();
+    if (prod.image && prod.image.trim()) urls.add(prod.image.trim());
+    if (Array.isArray(prod.variantOptions)) {
+      for (const v of prod.variantOptions) {
+        if (v.image && v.image.trim()) urls.add(v.image.trim());
+      }
+    }
+    return Array.from(urls);
+  };
+
+  const findUnreferencedCloudinaryPublicIds = async (
+    candidateUrls: string[],
+    excludeProductId?: string
+  ): Promise<string[]> => {
+    const candidateIds = Array.from(
+      new Set(
+        candidateUrls
+          .map((url) => extractCloudinaryPublicId(url))
+          .filter((pid): pid is string => pid !== null)
+      )
+    );
+    if (candidateIds.length === 0) return [];
+
+    const referencedUrls = await collectAllReferencedImageUrls(excludeProductId);
+    const referencedIds = new Set<string>();
+    for (const url of referencedUrls) {
+      const pid = extractCloudinaryPublicId(url);
+      if (pid) referencedIds.add(pid);
+    }
+
+    return candidateIds.filter((pid) => !referencedIds.has(pid));
+  };
 
   app.patch('/api/products/:id', requireAdminSession, async (req, res) => {
     try {
@@ -703,6 +989,11 @@ async function startServer() {
       }
       if (body.price !== undefined && (!Number.isFinite(Number(body.price)) || Number(body.price) <= 0)) {
         res.status(400).json({ error: 'السعر غير صالح.' });
+        return;
+      }
+      const before = await getProductWithVariantsById(id);
+      if (!before) {
+        res.status(404).json({ error: 'المنتج غير موجود.' });
         return;
       }
       let nextVariantOptions: ProductVariant[] | undefined;
@@ -727,7 +1018,28 @@ async function startServer() {
         res.status(404).json({ error: 'المنتج غير موجود.' });
         return;
       }
-      res.json({ product: updated });
+
+      // Safely remove replaced product/variant images only after verifying no product/category/hero references them
+      let cleanedImagesCount = 0;
+      if (isCloudinaryConfigured()) {
+        const beforeUrls = collectProductImageUrls(before);
+        const afterUrlSet = new Set(collectProductImageUrls(updated));
+        const removedUrls = beforeUrls.filter((u) => !afterUrlSet.has(u));
+        if (removedUrls.length > 0) {
+          const unusedOldIds = await findUnreferencedCloudinaryPublicIds(removedUrls);
+          if (unusedOldIds.length > 0) {
+            const cleanup = await deleteCloudinaryAssets(unusedOldIds);
+            cleanedImagesCount = cleanup.deleted.length;
+            if (cleanup.failed.length > 0) {
+              console.warn('[API PATCH /api/products/:id] Partial image cleanup failure:', cleanup.failed);
+            }
+          }
+        }
+      }
+
+      revalidateTag('products');
+      broadcastAdminEvent('catalog:updated', { tags: ['products'] });
+      res.json({ product: updated, cleanedImagesCount });
     } catch (error) {
       console.error('[API PATCH /api/products/:id]', error);
       res.status(500).json({ error: 'تعذّر تحديث المنتج.' });
@@ -737,12 +1049,46 @@ async function startServer() {
   app.delete('/api/products/:id', requireAdminSession, async (req, res) => {
     try {
       const id = String(req.params['id'] || '');
+      const existing = await getProductWithVariantsById(id);
+      if (!existing) {
+        res.status(404).json({ error: 'المنتج غير موجود.' });
+        return;
+      }
+
+      const candidateUrls = collectProductImageUrls(existing);
+      const hasCloudinaryUrls = candidateUrls.some((u) => u.startsWith('https://res.cloudinary.com/'));
+
+      if (hasCloudinaryUrls && !isCloudinaryConfigured()) {
+        res.status(503).json({
+          error: 'إعدادات Cloudinary غير مكتملة؛ تعذّر حذف صور المنتج من التخزين السحابي.',
+        });
+        return;
+      }
+
+      let deletedImagesCount = 0;
+      if (isCloudinaryConfigured() && candidateUrls.length > 0) {
+        const unreferencedIds = await findUnreferencedCloudinaryPublicIds(candidateUrls, id);
+        if (unreferencedIds.length > 0) {
+          const cloudRes = await deleteCloudinaryAssets(unreferencedIds);
+          if (cloudRes.failed.length > 0) {
+            console.error('[API DELETE /api/products/:id] Cloudinary deletion failed:', cloudRes.failed);
+            res.status(502).json({
+              error: 'تعذّر حذف صور المنتج من التخزين السحابي، لم يتم حذف المنتج.',
+            });
+            return;
+          }
+          deletedImagesCount = cloudRes.deleted.length;
+        }
+      }
+
       const ok = await deleteProductById(id);
       if (!ok) {
         res.status(404).json({ error: 'المنتج غير موجود.' });
         return;
       }
-      res.json({ ok: true });
+      revalidateTag('products');
+      broadcastAdminEvent('catalog:updated', { tags: ['products'] });
+      res.json({ ok: true, deletedImagesCount });
     } catch (error) {
       console.error('[API DELETE /api/products/:id]', error);
       res.status(500).json({ error: 'تعذّر حذف المنتج.' });
@@ -772,6 +1118,8 @@ async function startServer() {
         image: rawImage,
       };
       const created = await createCategory(cat);
+      revalidateTag('categories');
+      broadcastAdminEvent('catalog:updated', { tags: ['categories'] });
       res.status(201).json({ category: created });
     } catch (error) {
       console.error('[API POST /api/categories]', error);
@@ -792,6 +1140,8 @@ async function startServer() {
         res.status(404).json({ error: 'التصنيف غير موجود.' });
         return;
       }
+      revalidateTag('categories');
+      broadcastAdminEvent('catalog:updated', { tags: ['categories'] });
       res.json({ category: updated });
     } catch (error) {
       console.error('[API PATCH /api/categories/:id]', error);
@@ -807,6 +1157,8 @@ async function startServer() {
         res.status(404).json({ error: 'التصنيف غير موجود.' });
         return;
       }
+      revalidateTags(['categories', 'products']);
+      broadcastAdminEvent('catalog:updated', { tags: ['categories', 'products'] });
       res.json({ ok: true });
     } catch (error) {
       console.error('[API DELETE /api/categories/:id]', error);
@@ -828,6 +1180,8 @@ async function startServer() {
       }
       const current = (await getSiteContent()) ?? initialSiteContent;
       const saved = await saveSiteContent({ ...current, ...body });
+      revalidateTag('site-content');
+      broadcastAdminEvent('catalog:updated', { tags: ['site-content'] });
       res.json({ siteContent: saved });
     } catch (error) {
       console.error('[API PUT /api/site-content]', error);
@@ -845,12 +1199,14 @@ async function startServer() {
         initialSiteContent,
         true
       );
+      revalidateTags(['products', 'categories', 'site-content']);
       const [dbProducts, dbCategories, dbOrders, dbContent] = await Promise.all([
         listProducts(),
         listCategories(),
         listOrders(),
         getSiteContent(),
       ]);
+      broadcastAdminEvent('catalog:updated', { tags: ['products', 'categories', 'site-content'] });
       res.json({
         products: dbProducts,
         categories: dbCategories,
@@ -993,6 +1349,9 @@ async function startServer() {
   // Prevent premature connection closes behind Cloud Run / reverse proxies (default Node timeout is 5s)
   httpServer.keepAliveTimeout = 65_000;
   httpServer.headersTimeout = 66_000;
+  httpServer.on('close', () => {
+    closeAllAdminSseClients();
+  });
 }
 
 process.on('unhandledRejection', (reason) => {

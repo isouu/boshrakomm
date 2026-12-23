@@ -8,9 +8,10 @@ import { SocialIcons } from './SocialIcons';
 export function Footer() {
   const { navigate, siteContent } = useStore();
   const hasValidWa = isValidWhatsAppNumber(siteContent.whatsapp);
+  const brandTitle = siteContent.brandName || STORE_CONFIG.brandName;
   const whatsappLink = buildWhatsAppUrl(
     hasValidWa ? siteContent.whatsapp : '',
-    `السلام عليكم متجر ${STORE_CONFIG.brandName}، أرغب في الاستفسار عن منتجاتكم.`
+    `السلام عليكم متجر ${brandTitle}، أرغب في الاستفسار عن منتجاتكم.`
   );
 
   return (
@@ -87,6 +88,24 @@ export function Footer() {
               <li>
                 <button
                   type="button"
+                  onClick={() => navigate({ name: 'about' })}
+                  className="transition-colors hover:text-[#E0C58A]"
+                >
+                  قصتنا (من نحن)
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => navigate({ name: 'faq' })}
+                  className="transition-colors hover:text-[#E0C58A]"
+                >
+                  الأسئلة الشائعة
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
                   onClick={() => navigate({ name: 'terms' })}
                   className="transition-colors hover:text-[#E0C58A]"
                 >
@@ -111,20 +130,20 @@ export function Footer() {
             <ul className="mt-4 space-y-3 text-sm text-white/75">
               <li className="flex items-start gap-2.5">
                 <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#C5A059]" strokeWidth={1.6} />
-                <span className="min-w-0">{STORE_CONFIG.address}</span>
+                <span className="min-w-0">{siteContent.address || STORE_CONFIG.address}</span>
               </li>
               <li className="flex items-start gap-2.5">
                 <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#C5A059]" strokeWidth={1.6} />
-                <span className="min-w-0">{STORE_CONFIG.workingHours}</span>
+                <span className="min-w-0">{siteContent.workingHours || STORE_CONFIG.workingHours}</span>
               </li>
               <li className="flex items-center gap-2.5">
                 <Mail className="h-4 w-4 shrink-0 text-[#C5A059]" strokeWidth={1.6} />
                 <a
-                  href={`mailto:${STORE_CONFIG.email}`}
+                  href={`mailto:${siteContent.email || STORE_CONFIG.email}`}
                   dir="ltr"
                   className="min-w-0 break-all transition-colors hover:text-[#E0C58A]"
                 >
-                  {STORE_CONFIG.email}
+                  {siteContent.email || STORE_CONFIG.email}
                 </a>
               </li>
             </ul>
@@ -141,9 +160,11 @@ export function Footer() {
 
         <div className="mt-12 flex flex-col items-center justify-between gap-3 border-t border-white/15 pt-6 text-xs text-white/65 sm:flex-row">
           <p>
-            © {new Date().getFullYear()} {STORE_CONFIG.brandName} ({STORE_CONFIG.arabicName}). جميع الحقوق محفوظة.
+            © {new Date().getFullYear()} {brandTitle} ({STORE_CONFIG.arabicName}). جميع الحقوق محفوظة.
           </p>
-          <p>العملة: {STORE_CONFIG.currencyName} ({STORE_CONFIG.currency}) — نسخة بيانات تجريبية محلية.</p>
+          <p>
+            العملة: {STORE_CONFIG.currencyName} ({siteContent.currency || STORE_CONFIG.currency}).
+          </p>
         </div>
       </div>
     </footer>

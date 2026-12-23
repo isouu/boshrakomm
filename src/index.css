@@ -281,6 +281,21 @@
   animation: skeletonShimmer 1.35s ease-in-out infinite;
 }
 
+/* Seamless continuous right-to-left announcement marquee */
+@keyframes marqueeRightToLeft {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.marquee-track {
+  will-change: transform;
+  animation: marqueeRightToLeft 38s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html,
   .smooth-scroll {

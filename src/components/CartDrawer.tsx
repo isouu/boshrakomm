@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Minus, Plus, ShoppingBag, Trash2, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { formatPrice } from '../utils/format';
-import { getEffectiveImage, getEffectiveUnitPrice } from '../utils/variants';
+import { formatPiecesArabic, formatPrice } from '../utils/format';
+import { getEffectiveImage, getEffectiveStock, getEffectiveUnitPrice } from '../utils/variants';
+import { ConfirmDialog } from './ConfirmDialog';
 import { SafeImage } from './SafeImage';
 
 export function CartDrawer() {
@@ -10,15 +11,19 @@ export function CartDrawer() {
     isCartOpen,
     setIsCartOpen,
     cart,
+    cartCount,
     cartSubtotal,
     getProductById,
     updateCartQuantity,
     removeFromCart,
+    clearCart,
     navigate,
     siteContent,
+    showToast,
   } = useStore();
 
   const [removingKeys, setRemovingKeys] = useState<Record<string, boolean>>({});
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
   const triggerRemove = (productId: string, variant: string) => {
     const key = `${productId}::${variant}`;
@@ -60,19 +65,31 @@ export function CartDrawer() {
         }`}
       >
         <div className="sm:mr-auto flex max-h-[calc(100vh-var(--navbar-height)-12px)] w-full flex-col overflow-hidden border-b border-[#EAEAEA] bg-white shadow-2xl sm:max-w-md sm:rounded-b-2xl sm:border-x">
-          <div className="flex items-center justify-between border-b border-[#EAEAEA] px-4 py-3.5 sm:px-5 sm:py-4">
+          <div className="flex items-center justify-between gap-2 border-b border-[#EAEAEA] px-4 py-3.5 sm:px-5 sm:py-4">
             <div className="flex items-center gap-2.5">
               <ShoppingBag className="h-5 w-5 text-[#29182B]" strokeWidth={1.6} />
               <h2 className="text-base font-semibold text-[#29182B] sm:text-lg">سلة التسوق</h2>
             </div>
-            <button
-              type="button"
-              onClick={() => setIsCartOpen(false)}
-              aria-label="إغلاق السلة"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#595456] hover:bg-[#F7F4F6] hover:text-[#29182B]"
-            >
-              <X className="h-5 w-5" />
-            </button>
+            <div className="flex items-center gap-1.5">
+              {cart.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearOpen(true)}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#EAEAEA] bg-white px-2.5 text-[11px] font-medium text-[#595456] transition-colors hover:border-[#9E4554]/50 hover:text-[#9E4554] whitespace-nowrap"
+                >
+                  <Trash2 className="h-3 w-3 shrink-0" strokeWidth={1.6} />
+                  <span>إفراغ السلة بالكامل</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsCartOpen(false)}
+                aria-label="إغلاق السلة"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#595456] hover:bg-[#F7F4F6] hover:text-[#29182B]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto px-4 py-4 smooth-scroll scroll-contain-y sm:px-5">
@@ -107,6 +124,8 @@ export function CartDrawer() {
                   const isRemoving = Boolean(removingKeys[key]);
                   const unitPrice = getEffectiveUnitPrice(product, item.variant);
                   const itemImage = getEffectiveImage(product, item.variant);
+                  const maxStock = getEffectiveStock(product, item.variant);
+                  const atMax = maxStock !== null && item.quantity >= maxStock;
                   return (
                     <li
                       key={`${item.productId}-${item.variant}`}
@@ -134,13 +153,15 @@ export function CartDrawer() {
                           <button
                             type="button"
                             onClick={() => triggerRemove(item.productId, item.variant)}
-                            aria-label={`حذف ${product.name}`}
+                            aria-label={`حذف ${product.name} - ${item.variant}`}
                             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#595456] hover:bg-[#F7F4F6] hover:text-[#9E4554]"
                           >
                             <Trash2 className="h-4 w-4" strokeWidth={1.6} />
                           </button>
                         </div>
-                        <span className="mt-0.5 text-xs text-[#595456]">{item.variant}</span>
+                        <span className="mt-0.5 text-xs text-[#595456]" dir="auto">
+                          {item.variant} · {formatPrice(unitPrice, siteContent.currency)}
+                        </span>
 
                         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                           <div className="inline-flex h-9 items-center rounded-lg border border-[#EAEAEA]">
@@ -163,11 +184,13 @@ export function CartDrawer() {
                             </span>
                             <button
                               type="button"
+                              disabled={atMax}
+                              title={atMax ? 'تم بلوغ الحد الأقصى المتوفر' : 'زيادة الكمية'}
                               onClick={() =>
                                 updateCartQuantity(item.productId, item.variant, item.quantity + 1)
                               }
                               aria-label="زيادة الكمية"
-                              className="inline-flex h-9 w-9 items-center justify-center text-[#1E1B1C] hover:bg-[#F7F4F6]"
+                              className="inline-flex h-9 w-9 items-center justify-center text-[#1E1B1C] hover:bg-[#F7F4F6] disabled:cursor-not-allowed disabled:opacity-40"
                             >
                               <Plus className="h-3.5 w-3.5" />
                             </button>
@@ -219,6 +242,20 @@ export function CartDrawer() {
           )}
         </div>
       </aside>
+
+      <ConfirmDialog
+        open={confirmClearOpen}
+        title="تأكيد إفراغ السلة بالكامل"
+        description={`هل أنت متأكد من حذف جميع المنتجات (${formatPiecesArabic(cartCount)}) من سلة التسوق؟`}
+        confirmLabel="نعم، إفراغ السلة"
+        cancelLabel="إلغاء"
+        onCancel={() => setConfirmClearOpen(false)}
+        onConfirm={() => {
+          clearCart();
+          setConfirmClearOpen(false);
+          showToast('تم إفراغ سلة التسوق بالكامل', 'plum');
+        }}
+      />
     </div>
   );
 }

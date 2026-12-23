@@ -1,11 +1,26 @@
-import React, { useMemo, useState } from 'react';
-import { AlertCircle, ArrowRight, Check, Copy, MessageCircle, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Copy,
+  Loader2,
+  MessageCircle,
+} from 'lucide-react';
 import { SafeImage } from '../components/SafeImage';
 import { STORE_CONFIG, isValidWhatsAppNumber } from '../config/store';
 import { useStore } from '../context/StoreContext';
 import type { Order } from '../types/store';
 import { buildWhatsAppUrl, formatPrice } from '../utils/format';
 import { getEffectiveImage, getEffectiveUnitPrice } from '../utils/variants';
+
+function generateOrderRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `ord-${crypto.randomUUID()}`;
+  }
+  return `ord-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export function CheckoutPage() {
   const {
@@ -26,8 +41,16 @@ export function CheckoutPage() {
   const [address, setAddress] = useState('');
   const [notes, setNotes] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [preparedOrder, setPreparedOrder] = useState<Order | null>(null);
+  const [submitError, setSubmitError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
   const [copied, setCopied] = useState(false);
+  const orderRequestIdRef = useRef<string | null>(null);
+
+  // Reset idempotency key only when cart contents change (not on network retries)
+  useEffect(() => {
+    orderRequestIdRef.current = null;
+  }, [cart]);
 
   const hasValidWa = isValidWhatsAppNumber(siteContent.whatsapp);
 
@@ -43,7 +66,7 @@ export function CheckoutPage() {
     totalAmount: number
   ) => {
     const lines = [
-      `السلام عليكم متجر ${STORE_CONFIG.brandName} (${STORE_CONFIG.arabicName})`,
+      `السلام عليكم متجر ${siteContent.brandName || STORE_CONFIG.brandName} (${STORE_CONFIG.arabicName})`,
       `طلب جديد رقم: ${orderNum}`,
       '',
       `الاسم: ${customerName}`,
@@ -73,6 +96,20 @@ export function CheckoutPage() {
   };
 
   const livePreviewMessage = useMemo(() => {
+    if (confirmedOrder) {
+      return buildOrderMessage(
+        confirmedOrder.orderNumber,
+        confirmedOrder.customer.fullName,
+        confirmedOrder.customer.phone,
+        confirmedOrder.customer.state,
+        confirmedOrder.customer.city,
+        confirmedOrder.customer.address,
+        confirmedOrder.customer.notes || '',
+        confirmedOrder.items,
+        confirmedOrder.total
+      );
+    }
+
     const items = cart
       .map((item) => {
         const p = getProductById(item.productId);
@@ -87,7 +124,7 @@ export function CheckoutPage() {
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
     return buildOrderMessage(
-      preparedOrder?.orderNumber || 'BR-جديد',
+      'يُصدر عند التأكيد',
       fullName.trim() || '—',
       phone.trim() || '—',
       stateName.trim() || '—',
@@ -102,19 +139,25 @@ export function CheckoutPage() {
     cart,
     cartSubtotal,
     city,
+    confirmedOrder,
     fullName,
     getProductById,
     notes,
     phone,
-    preparedOrder?.orderNumber,
+    siteContent.brandName,
     siteContent.currency,
     stateName,
   ]);
 
-  const validateAndPrepare = (): Order | null => {
+  const confirmedWhatsAppUrl = buildWhatsAppUrl(
+    hasValidWa ? siteContent.whatsapp : '',
+    livePreviewMessage
+  );
+
+  const validateFields = (): boolean => {
     if (cart.length === 0) {
       showToast('سلة التسوق فارغة، أضف منتجاً أولاً', 'rose');
-      return null;
+      return false;
     }
     const nextErrors: Record<string, string> = {};
     const phoneDigits = phone.replace(/[^\d]/g, '');
@@ -145,52 +188,53 @@ export function CheckoutPage() {
           formEl.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth', block: 'center' });
         }
       });
-      return null;
+      return false;
     }
-
-    const order =
-      preparedOrder ||
-      placeOrder({
-        fullName: fullName.trim(),
-        phone: phone.trim(),
-        state: stateName.trim(),
-        city: city.trim(),
-        address: address.trim(),
-        notes: notes.trim() || undefined,
-      });
-
-    if (!preparedOrder) setPreparedOrder(order);
-    return order;
+    return true;
   };
 
-  const liveWhatsAppUrl = buildWhatsAppUrl(
-    hasValidWa ? siteContent.whatsapp : '',
-    livePreviewMessage
-  );
+  const handleConfirmOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting || confirmedOrder) return;
+    setSubmitError('');
+    if (!validateFields()) return;
 
-  const handleDirectWhatsAppClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    const order = validateAndPrepare();
-    if (!order) {
-      e.preventDefault();
+    if (!orderRequestIdRef.current) {
+      orderRequestIdRef.current = generateOrderRequestId();
+    }
+
+    setSubmitting(true);
+    try {
+      const savedOrder = await placeOrder(
+        {
+          fullName: fullName.trim(),
+          phone: phone.trim(),
+          state: stateName.trim(),
+          city: city.trim(),
+          address: address.trim(),
+          notes: notes.trim() || undefined,
+        },
+        orderRequestIdRef.current
+      );
+      orderRequestIdRef.current = null;
+      setConfirmedOrder(savedOrder);
+      clearCart();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذّر تأكيد الطلب حالياً. يرجى المحاولة مجدداً.';
+      setSubmitError(msg);
+      showToast(msg, 'rose');
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleCopyMessage = async () => {
-    const order = validateAndPrepare();
-    if (!order) return;
-    const msg = buildOrderMessage(
-      order.orderNumber,
-      fullName.trim(),
-      phone.trim(),
-      stateName.trim(),
-      city.trim(),
-      address.trim(),
-      notes,
-      order.items,
-      order.total
-    );
     try {
-      await navigator.clipboard.writeText(msg);
+      await navigator.clipboard.writeText(livePreviewMessage);
       setCopied(true);
       showToast('تم نسخ رسالة الطلب جاهزة للصق في واتساب', 'gold');
       window.setTimeout(() => setCopied(false), 2500);
@@ -198,6 +242,75 @@ export function CheckoutPage() {
       showToast('تعذّر النسخ التلقائي، يمكنك نسخ النص أدناه يدوياً', 'rose');
     }
   };
+
+  if (confirmedOrder) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-10 sm:px-6 lg:py-14">
+        <div className="rounded-2xl border border-[#C5A059] bg-white p-6 shadow-sm sm:p-8">
+          <div className="flex items-start gap-3.5">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#F0FDF4] text-[#16A34A]">
+              <CheckCircle2 className="h-6 w-6" />
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-[#16A34A]">تم تسجيل طلبك في النظام بنجاح</p>
+              <h1 className="mt-1 text-2xl font-semibold text-[#29182B]">
+                رقم الطلب:{' '}
+                <span className="tabular-nums" dir="ltr">
+                  {confirmedOrder.orderNumber}
+                </span>
+              </h1>
+              <p className="mt-2 text-sm leading-relaxed text-[#595456]">
+                اضغط على زر «إرسال الطلب عبر واتساب» أدناه لإتمام التواصل وتأكيد التوصيل مباشرة مع خدمة
+                العملاء.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-6 flex flex-col gap-3 sm:flex-row">
+            <a
+              href={confirmedWhatsAppUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#29182B] px-6 text-base font-semibold text-white transition-colors hover:bg-[#3C253F] sm:flex-1 whitespace-nowrap"
+            >
+              <MessageCircle className="h-5 w-5 shrink-0 text-[#C5A059]" strokeWidth={1.8} />
+              <span>إرسال الطلب الآن عبر واتساب</span>
+            </a>
+            <button
+              type="button"
+              onClick={handleCopyMessage}
+              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-[#D4D1D2] bg-white px-5 text-base font-medium text-[#29182B] hover:border-[#29182B] sm:w-auto whitespace-nowrap"
+            >
+              {copied ? (
+                <Check className="h-5 w-5 shrink-0 text-[#2E6A4A]" />
+              ) : (
+                <Copy className="h-5 w-5 shrink-0 text-[#29182B]" />
+              )}
+              <span>{copied ? 'تم النسخ' : 'نسخ الرسالة'}</span>
+            </button>
+          </div>
+
+          <div className="mt-6 rounded-xl border border-[#EAEAEA] bg-[#FAF8F9] p-4">
+            <p className="text-xs font-semibold text-[#29182B]">تفاصيل رسالة الطلب</p>
+            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-arabic text-sm leading-relaxed text-[#1E1B1C]">
+              {livePreviewMessage}
+            </pre>
+          </div>
+
+          <div className="mt-6 flex justify-end">
+            <button
+              type="button"
+              onClick={() => navigate({ name: 'home' })}
+              className="inline-flex h-11 items-center gap-2 rounded-xl border border-[#EAEAEA] px-5 text-sm font-semibold text-[#29182B] hover:border-[#C5A059]"
+            >
+              <ArrowRight className="h-4 w-4" />
+              <span>العودة للتسوق في المتجر</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (cart.length === 0) {
     return (
@@ -231,7 +344,7 @@ export function CheckoutPage() {
       <div className="border-b border-[#E5E5E5] pb-6">
         <h1 className="text-2xl font-semibold text-[#29182B] sm:text-3xl">إتمام الطلب</h1>
         <p className="mt-2 text-base text-[#595456]">
-          أدخل بيانات التوصيل، ثم اضغط على زر «إرسال الطلب عبر واتساب».
+          أدخل بيانات التوصيل، ثم اضغط على «تأكيد الطلب» لتسجيل رقم طلبك وإرساله عبر واتساب.
         </p>
       </div>
 
@@ -240,12 +353,22 @@ export function CheckoutPage() {
         <AlertCircle className="mt-1 h-5 w-5 shrink-0 text-[#29182B]" strokeWidth={1.9} />
         <p className="leading-relaxed">
           <strong className="font-semibold">تنبيه: </strong>
-          لا يصل طلبك إلى المتجر إلا بعد فتح واتساب والضغط على زر إرسال الرسالة.
+          يُصدر رقم طلبك الرسمي فور التأكيد، ثم تفتح محادثة واتساب متضمنة كل التفاصيل.
         </p>
       </div>
 
       <div className="mt-8 grid gap-8 lg:grid-cols-12">
-        <form onSubmit={(e) => e.preventDefault()} noValidate className="min-w-0 space-y-5 lg:col-span-7">
+        <form onSubmit={handleConfirmOrder} noValidate className="min-w-0 space-y-5 lg:col-span-7">
+          {submitError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-xl border border-[#F0DFE3] bg-[#FDF7F8] p-4 text-sm text-[#6E2D39]"
+            >
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[#8F3D4B]" strokeWidth={1.8} />
+              <p className="font-medium">{submitError}</p>
+            </div>
+          )}
+
           {Object.values(errors).some(Boolean) && (
             <div
               id="checkout-error-summary"
@@ -265,6 +388,7 @@ export function CheckoutPage() {
               </div>
             </div>
           )}
+
           <div className="grid gap-5 sm:grid-cols-2">
             <label className="block">
               <span className="block text-base font-semibold text-[#29182B]">الاسم *</span>
@@ -377,25 +501,23 @@ export function CheckoutPage() {
 
           {!hasValidWa && (
             <p className="rounded-xl border border-[#E5E5E5] bg-[#FFFFFF] px-4 py-3 text-sm text-[#595456]">
-              ملاحظة لصاحب المتجر: أضف رقم واتساب الطلبات في{' '}
-              <code dir="ltr" className="font-semibold text-[#29182B]">
-                src/config/store.ts
-              </code>{' '}
-              ليُفتح المحادثة مباشرة.
+              ملاحظة للإدارة: يرجى إضافة رقم واتساب الطلبات من لوحة التحكم لتفعيل الإرسال المباشر.
             </p>
           )}
 
           <div className="flex flex-col gap-3 pt-2 sm:flex-row">
-            <a
-              href={liveWhatsAppUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={handleDirectWhatsAppClick}
-              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#29182B] px-5 text-[15px] font-semibold text-white transition-colors hover:bg-[#3C253F] sm:flex-1 sm:text-base whitespace-nowrap"
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#29182B] px-5 text-[15px] font-semibold text-white transition-colors hover:bg-[#3C253F] disabled:opacity-70 sm:flex-1 sm:text-base whitespace-nowrap"
             >
-              <MessageCircle className="h-5 w-5 shrink-0 text-[#C5A059]" strokeWidth={1.8} />
-              <span>إرسال الطلب عبر واتساب</span>
-            </a>
+              {submitting ? (
+                <Loader2 className="h-5 w-5 shrink-0 animate-spin text-[#C5A059]" />
+              ) : (
+                <MessageCircle className="h-5 w-5 shrink-0 text-[#C5A059]" strokeWidth={1.8} />
+              )}
+              <span>{submitting ? 'جاري تأكيد الطلب...' : 'تأكيد الطلب والمتابعة إلى واتساب'}</span>
+            </button>
 
             <button
               type="button"
@@ -407,33 +529,9 @@ export function CheckoutPage() {
               ) : (
                 <Copy className="h-5 w-5 shrink-0 text-[#29182B]" />
               )}
-              <span>{copied ? 'تم نسخ الرسالة' : 'نسخ رسالة الطلب'}</span>
+              <span>{copied ? 'تم نسخ الرسالة' : 'نسخ المسودة'}</span>
             </button>
           </div>
-
-          {preparedOrder && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5E5E5] bg-[#FFFFFF] p-4 text-sm">
-              <span className="text-[#29182B]">
-                تم تجهيز الطلب{' '}
-                <strong className="tabular-nums" dir="ltr">
-                  {preparedOrder.orderNumber}
-                </strong>
-                . بعد إرسال الرسالة يمكنك تفريغ السلة.
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  clearCart();
-                  showToast('تم تفريغ السلة', 'plum');
-                  navigate({ name: 'home' });
-                }}
-                className="inline-flex min-h-[44px] items-center gap-1.5 font-semibold text-[#8F3D4B] hover:underline"
-              >
-                <Trash2 className="h-4 w-4" />
-                <span>تفريغ السلة</span>
-              </button>
-            </div>
-          )}
         </form>
 
         {/* Order Summary */}

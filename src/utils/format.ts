@@ -106,3 +106,12 @@ export const ORDER_STATUS_META: Record<
     accentBgClass: 'bg-[#FEF2F2]',
   },
 };
+
+export function formatPiecesArabic(count: number): string {
+  const n = Math.max(0, Math.floor(count));
+  if (n === 1) return 'قطعة واحدة';
+  if (n === 2) return 'قطعتان';
+  const mod100 = n % 100;
+  if (mod100 >= 3 && mod100 <= 10) return `${n} قطع`;
+  return `${n} قطعة`;
+}

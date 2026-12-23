@@ -68,12 +68,16 @@ export function AdminProducts() {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [uploadPublicId, setUploadPublicId] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [formError, setFormError] = useState('');
 
   const openCreate = () => {
     setEditingId(null);
     setForm(emptyForm(categories[0]?.id || ''));
     setUploadError('');
     setUploadPublicId('');
+    setFormError('');
     setFormOpen(true);
   };
 
@@ -105,6 +109,7 @@ export function AdminProducts() {
     });
     setUploadError('');
     setUploadPublicId('');
+    setFormError('');
     setFormOpen(true);
   };
 
@@ -224,22 +229,35 @@ export function AdminProducts() {
     reader.readAsDataURL(file);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    setFormError('');
     const numericPrice = Number(form.price);
     const numericOriginal = form.originalPrice ? Number(form.originalPrice) : undefined;
     if (uploadingImage || form.variantDrafts.some((v) => v.uploading)) {
-      showToast('انتظر حتى يكتمل تحويل الصورة ورفعها', 'rose');
+      const msg = 'انتظر حتى يكتمل تحويل الصورة ورفعها.';
+      setFormError(msg);
+      showToast(msg, 'rose');
       return;
     }
     if (form.image.trim().startsWith('data:')) {
       const msg = 'يجب رفع الصورة أولاً قبل الحفظ.';
       setUploadError(msg);
+      setFormError(msg);
       showToast(msg, 'rose');
       return;
     }
-    if (!form.name.trim() || Number.isNaN(numericPrice) || numericPrice <= 0) {
-      showToast('يرجى إدخال اسم المنتج وسعر صحيح', 'rose');
+    if (!form.name.trim() || !Number.isFinite(numericPrice) || numericPrice <= 0) {
+      const msg = 'يرجى إدخال اسم المنتج وسعر صحيح أكبر من صفر.';
+      setFormError(msg);
+      showToast(msg, 'rose');
+      return;
+    }
+    if (numericOriginal !== undefined && (!Number.isFinite(numericOriginal) || numericOriginal <= numericPrice)) {
+      const msg = 'يجب أن يكون السعر قبل الخصم أكبر من السعر الحالي، أو اتركه فارغاً.';
+      setFormError(msg);
+      showToast(msg, 'rose');
       return;
     }
 
@@ -304,7 +322,7 @@ export function AdminProducts() {
       description: form.description.trim() || form.shortDescription.trim() || form.name.trim(),
       price: numericPrice,
       originalPrice: numericOriginal && numericOriginal > numericPrice ? numericOriginal : undefined,
-      categoryId: form.categoryId || categories[0]?.id || '',
+      categoryId: form.categoryId,
       brand: form.brand.trim() || 'BOSHRakom Privé',
       image: form.image.trim() || IMG_OUD,
       variants: hasRich
@@ -321,13 +339,21 @@ export function AdminProducts() {
       isDemo: form.isDemo,
     };
 
-    if (editingId) {
-      updateProduct(editingId, payload);
-    } else {
-      addProduct(payload);
+    setSaving(true);
+    try {
+      const saved = editingId
+        ? await updateProduct(editingId, payload)
+        : await addProduct(payload);
+      if (saved) {
+        setFormOpen(false);
+        setEditingId(null);
+        setFormError('');
+      } else {
+        setFormError('تعذّر حفظ بيانات المنتج على الخادم. يرجى المحاولة مجدداً.');
+      }
+    } finally {
+      setSaving(false);
     }
-    setFormOpen(false);
-    setEditingId(null);
   };
 
   return (
@@ -421,6 +447,7 @@ export function AdminProducts() {
                 onChange={(e) => setForm((p) => ({ ...p, categoryId: e.target.value }))}
                 className="mt-1.5 h-10 w-full rounded-lg border border-[#EAEAEA] bg-white px-3 text-sm focus:border-[#C5A059] focus:outline-none"
               >
+                <option value="">— بدون تصنيف —</option>
                 {categories.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
@@ -630,57 +657,89 @@ export function AdminProducts() {
             )}
           </div>
 
-          <div className="flex flex-wrap gap-6 pt-1 text-sm">
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={form.inStock}
-                onChange={(e) => setForm((p) => ({ ...p, inStock: e.target.checked }))}
-                className="h-4 w-4 accent-[#29182B]"
-              />
-              <span>متوفر للطلب</span>
-            </label>
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={form.isBestSeller}
-                onChange={(e) => setForm((p) => ({ ...p, isBestSeller: e.target.checked }))}
-                className="h-4 w-4 accent-[#29182B]"
-              />
-              <span>الأكثر مبيعاً</span>
-            </label>
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={form.isNew}
-                onChange={(e) => setForm((p) => ({ ...p, isNew: e.target.checked }))}
-                className="h-4 w-4 accent-[#29182B]"
-              />
-              <span>منتج جديد</span>
-            </label>
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={form.isFeatured}
-                onChange={(e) => setForm((p) => ({ ...p, isFeatured: e.target.checked }))}
-                className="h-4 w-4 accent-[#29182B]"
-              />
-              <span>منتج مميز</span>
-            </label>
+          <div className="space-y-2 pt-1">
+            <div className="flex flex-wrap gap-6 text-sm">
+              <label
+                className={`flex items-center gap-2 ${
+                  form.variantDrafts.length > 0 ? 'cursor-not-allowed opacity-60' : ''
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  disabled={form.variantDrafts.length > 0}
+                  checked={
+                    form.variantDrafts.length > 0
+                      ? form.variantDrafts.some((v) => Number(v.stock) > 0)
+                      : form.inStock
+                  }
+                  onChange={(e) => setForm((p) => ({ ...p, inStock: e.target.checked }))}
+                  className="h-4 w-4 accent-[#29182B]"
+                />
+                <span>متوفر للطلب</span>
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={form.isBestSeller}
+                  onChange={(e) => setForm((p) => ({ ...p, isBestSeller: e.target.checked }))}
+                  className="h-4 w-4 accent-[#29182B]"
+                />
+                <span>الأكثر مبيعاً</span>
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={form.isNew}
+                  onChange={(e) => setForm((p) => ({ ...p, isNew: e.target.checked }))}
+                  className="h-4 w-4 accent-[#29182B]"
+                />
+                <span>منتج جديد</span>
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={form.isFeatured}
+                  onChange={(e) => setForm((p) => ({ ...p, isFeatured: e.target.checked }))}
+                  className="h-4 w-4 accent-[#29182B]"
+                />
+                <span>منتج مميز</span>
+              </label>
+            </div>
+            {form.variantDrafts.length > 0 && (
+              <p className="text-xs text-[#595456]">
+                يُحتسب توفر هذا المنتج تلقائياً بناءً على كميات المخزون في جدول المتغيرات أعلاه.
+              </p>
+            )}
           </div>
+
+          {formError && (
+            <p
+              role="alert"
+              className="rounded-lg border border-[#F0DFE3] bg-[#FDF7F8] px-3 py-2 text-xs font-medium text-[#8F3D4B]"
+            >
+              {formError}
+            </p>
+          )}
 
           <div className="flex items-center gap-3 pt-2">
             <button
               type="submit"
-              disabled={uploadingImage}
+              disabled={uploadingImage || saving}
               className="rounded-lg bg-[#29182B] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#3C253F] disabled:opacity-60"
             >
-              {uploadingImage ? 'جاري رفع الصورة...' : editingId ? 'حفظ التعديلات' : 'إضافة المنتج'}
+              {uploadingImage
+                ? 'جاري رفع الصورة...'
+                : saving
+                ? 'جاري الحفظ...'
+                : editingId
+                ? 'حفظ التعديلات'
+                : 'إضافة المنتج'}
             </button>
             <button
               type="button"
               onClick={() => setFormOpen(false)}
-              className="rounded-lg border border-[#EAEAEA] bg-white px-5 py-2.5 text-sm text-[#595456] hover:text-[#29182B]"
+              disabled={saving}
+              className="rounded-lg border border-[#EAEAEA] bg-white px-5 py-2.5 text-sm text-[#595456] hover:text-[#29182B] disabled:opacity-50"
             >
               إلغاء
             </button>
@@ -727,7 +786,15 @@ export function AdminProducts() {
                         </div>
                       </div>
                     </td>
-                    <td className="px-5 py-3.5 text-xs text-[#595456]">{cat?.name || '—'}</td>
+                    <td className="px-5 py-3.5 text-xs text-[#595456]">
+                      {cat ? (
+                        cat.name
+                      ) : (
+                        <span className="inline-block rounded bg-[#FAF3E6] px-2 py-0.5 text-[11px] font-medium text-[#8B6A2B]">
+                          بدون تصنيف
+                        </span>
+                      )}
+                    </td>
                     <td className="px-5 py-3.5 tabular-nums">
                       <span className="font-semibold text-[#29182B]">
                         {formatPrice(p.price, siteContent.currency)}
@@ -812,13 +879,21 @@ export function AdminProducts() {
             ? `هل أنت متأكد من حذف «${pendingDelete.name}»؟ لا يمكن التراجع عن هذا الإجراء.`
             : ''
         }
-        confirmLabel="نعم، حذف المنتج"
+        confirmLabel="نعم، حذف"
         cancelLabel="إلغاء"
-        onCancel={() => setPendingDelete(null)}
-        onConfirm={() => {
-          if (pendingDelete) {
-            deleteProduct(pendingDelete.id);
-            setPendingDelete(null);
+        loading={deleting}
+        loadingLabel="جاري الحذف..."
+        onCancel={() => {
+          if (!deleting) setPendingDelete(null);
+        }}
+        onConfirm={async () => {
+          if (!pendingDelete || deleting) return;
+          setDeleting(true);
+          try {
+            const ok = await deleteProduct(pendingDelete.id);
+            if (ok) setPendingDelete(null);
+          } finally {
+            setDeleting(false);
           }
         }}
       />

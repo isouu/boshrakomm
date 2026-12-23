@@ -24,7 +24,7 @@ export function AdminOverview({ onGoToTab, onOpenOrder }: AdminOverviewProps) {
       <div>
         <h2 className="text-2xl font-semibold text-[#29182B]">ملخص نشاط المتجر</h2>
         <p className="mt-1 text-sm text-[#595456]">
-          نظرة سريعة على حالة المنتجات والطلبات في هذه النسخة التجريبية.
+          نظرة سريعة على حالة المنتجات والطلبات والمخزون في المتجر.
         </p>
       </div>
 

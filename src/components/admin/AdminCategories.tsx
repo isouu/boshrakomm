@@ -22,6 +22,8 @@ export function AdminCategories() {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [uploadPublicId, setUploadPublicId] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
 
   const openCreate = () => {
     setEditingId(null);
@@ -31,6 +33,7 @@ export function AdminCategories() {
     setImage(IMG_ROSE);
     setUploadError('');
     setUploadPublicId('');
+    setFormError('');
     setFormOpen(true);
   };
 
@@ -42,6 +45,7 @@ export function AdminCategories() {
     setImage(cat.image);
     setUploadError('');
     setUploadPublicId('');
+    setFormError('');
     setFormOpen(true);
   };
 
@@ -89,10 +93,20 @@ export function AdminCategories() {
     reader.readAsDataURL(file);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    setFormError('');
+    if (uploadingImage) {
+      const msg = 'انتظر حتى يكتمل رفع الصورة.';
+      setFormError(msg);
+      showToast(msg, 'rose');
+      return;
+    }
     if (!name.trim()) {
-      showToast('يرجى إدخال اسم التصنيف', 'rose');
+      const msg = 'يرجى إدخال اسم التصنيف بالعربية.';
+      setFormError(msg);
+      showToast(msg, 'rose');
       return;
     }
     const payload = {
@@ -102,9 +116,20 @@ export function AdminCategories() {
       description: description.trim() || name.trim(),
       image: image.trim() || IMG_ROSE,
     };
-    if (editingId) updateCategory(editingId, payload);
-    else addCategory(payload);
-    setFormOpen(false);
+    setSaving(true);
+    try {
+      const saved = editingId
+        ? await updateCategory(editingId, payload)
+        : await addCategory(payload);
+      if (saved) {
+        setFormOpen(false);
+        setEditingId(null);
+      } else {
+        setFormError('تعذّر حفظ التصنيف على الخادم.');
+      }
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -202,18 +227,33 @@ export function AdminCategories() {
               </p>
             )}
           </div>
+          {formError && (
+            <p
+              role="alert"
+              className="rounded-lg border border-[#F0DFE3] bg-[#FDF7F8] px-3 py-2 text-xs font-medium text-[#8F3D4B]"
+            >
+              {formError}
+            </p>
+          )}
           <div className="flex items-center gap-3 pt-2">
             <button
               type="submit"
-              disabled={uploadingImage}
+              disabled={uploadingImage || saving}
               className="rounded-lg bg-[#29182B] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#3C253F] disabled:opacity-60"
             >
-              {uploadingImage ? 'جاري الرفع...' : editingId ? 'حفظ التعديلات' : 'إضافة التصنيف'}
+              {uploadingImage
+                ? 'جاري الرفع...'
+                : saving
+                ? 'جاري الحفظ...'
+                : editingId
+                ? 'حفظ التعديلات'
+                : 'إضافة التصنيف'}
             </button>
             <button
               type="button"
               onClick={() => setFormOpen(false)}
-              className="rounded-lg border border-[#EAEAEA] bg-white px-5 py-2.5 text-sm text-[#595456]"
+              disabled={saving}
+              className="rounded-lg border border-[#EAEAEA] bg-white px-5 py-2.5 text-sm text-[#595456] disabled:opacity-50"
             >
               إلغاء
             </button>
@@ -275,10 +315,11 @@ export function AdminCategories() {
         confirmLabel="نعم، حذف التصنيف"
         cancelLabel="إلغاء"
         onCancel={() => setPendingDelete(null)}
-        onConfirm={() => {
+        onConfirm={async () => {
           if (pendingDelete) {
-            deleteCategory(pendingDelete.category.id);
+            const targetId = pendingDelete.category.id;
             setPendingDelete(null);
+            await deleteCategory(targetId);
           }
         }}
       />

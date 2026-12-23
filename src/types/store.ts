@@ -96,6 +96,18 @@ export interface SiteContent {
   featuredBrands: string[];
 }
 
+export type MessageStatus = 'new' | 'read' | 'replied';
+
+export interface CustomerMessage {
+  id: string;
+  customerName: string;
+  phone: string;
+  subject: string;
+  message: string;
+  status: MessageStatus;
+  createdAt: string;
+}
+
 export interface FaqItem {
   id: string;
   question: string;

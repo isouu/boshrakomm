@@ -1,10 +1,11 @@
-import { and, asc, desc, eq, gt, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   adminCredentials,
   adminLoginAttempts,
   adminSessions,
   categories,
+  contactMessages,
   customers,
   orderItems,
   orders,
@@ -14,9 +15,12 @@ import {
   users,
 } from './schema.ts';
 import { DEMO_DOVE_SEED_FLAG_ID, demoDoveProduct } from '../data/demoProduct.ts';
+import { initialProducts } from '../data/mockData.ts';
 import type {
   Category,
   CustomerInfo,
+  CustomerMessage,
+  MessageStatus,
   Order,
   OrderItem,
   OrderStatus,
@@ -92,8 +96,90 @@ function mapProductRow(
   };
 }
 
+export async function ensureVaselineRexonaDoveSeed(): Promise<void> {
+  try {
+    await db
+      .insert(categories)
+      .values({
+        id: 'cat-personal-care',
+        name: 'العناية الشخصية',
+        englishName: 'Personal Care',
+        slug: 'personal-care',
+        description: 'مزيلات تعرق ومستحضرات حماية يومية منعشة وعالية الجودة.',
+        image: '/assets/products/rexona-spray.webp',
+        sortOrder: 2,
+      })
+      .onConflictDoNothing();
+
+    const vrdProducts = initialProducts.filter((p) => p.id.startsWith('prod-vrd-'));
+    for (const p of vrdProducts) {
+      const existing = await db
+        .select({ id: products.id })
+        .from(products)
+        .where(eq(products.id, p.id))
+        .limit(1);
+      if (existing.length > 0) continue;
+
+      const catCheck = await db
+        .select({ id: categories.id })
+        .from(categories)
+        .where(eq(categories.id, p.categoryId))
+        .limit(1);
+      const fallbackCat = catCheck[0]?.id ?? null;
+
+      await db.transaction(async (tx) => {
+        await tx
+          .insert(products)
+          .values({
+            id: p.id,
+            name: p.name,
+            slug: p.slug,
+            shortDescription: p.shortDescription,
+            description: p.description,
+            price: p.price,
+            originalPrice: p.originalPrice ?? null,
+            categoryId: fallbackCat,
+            brand: p.brand,
+            image: p.image,
+            variants: p.variants,
+            notes: p.notes ?? null,
+            inStock: p.inStock,
+            isBestSeller: p.isBestSeller,
+            isNew: p.isNew,
+            isFeatured: p.isFeatured,
+            isDemo: false,
+            createdAt: p.createdAt,
+          })
+          .onConflictDoNothing();
+
+        const vOpts = p.variantOptions ?? [];
+        for (let i = 0; i < vOpts.length; i++) {
+          const v = vOpts[i];
+          await tx
+            .insert(productVariants)
+            .values({
+              id: v.id,
+              productId: p.id,
+              name: v.name,
+              image: v.image,
+              stock: v.stock,
+              price: v.price ?? null,
+              sortOrder: v.sortOrder ?? i,
+            })
+            .onConflictDoNothing();
+        }
+      });
+    }
+  } catch (error) {
+    console.error('[DB:ensureVaselineRexonaDoveSeed]', error);
+  }
+}
+
 export async function ensureVariantSchemaAndDemoSeed(): Promise<void> {
   try {
+    // Seed Vaseline, Rexona, and Dove initial collection
+    await ensureVaselineRexonaDoveSeed();
+
     // Safe additive DDL: never touches or deletes existing products/data
     await db.execute(
       sql`ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "is_demo" boolean NOT NULL DEFAULT false`
@@ -113,6 +199,41 @@ export async function ensureVariantSchemaAndDemoSeed(): Promise<void> {
     await db.execute(
       sql`CREATE INDEX IF NOT EXISTS "product_variants_product_id_idx" ON "product_variants" ("product_id")`
     );
+    await db.execute(
+      sql`ALTER TABLE "orders" ADD COLUMN IF NOT EXISTS "client_request_id" text`
+    );
+    await db.execute(
+      sql`CREATE UNIQUE INDEX IF NOT EXISTS "orders_client_request_id_idx" ON "orders" ("client_request_id") WHERE "client_request_id" IS NOT NULL`
+    );
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS "contact_messages" (
+        "id" text PRIMARY KEY NOT NULL,
+        "client_request_id" text,
+        "customer_name" text NOT NULL,
+        "phone" text NOT NULL,
+        "subject" text NOT NULL DEFAULT '',
+        "message" text NOT NULL,
+        "status" text NOT NULL DEFAULT 'new',
+        "created_at" timestamp DEFAULT now() NOT NULL
+      )
+    `);
+    await db.execute(
+      sql`CREATE UNIQUE INDEX IF NOT EXISTS "contact_messages_client_request_id_idx" ON "contact_messages" ("client_request_id") WHERE "client_request_id" IS NOT NULL`
+    );
+    await db.execute(sql`CREATE SEQUENCE IF NOT EXISTS "order_number_seq" START WITH 1043`);
+    await db.execute(sql`
+      SELECT setval(
+        'order_number_seq',
+        GREATEST(
+          1042,
+          COALESCE(
+            (SELECT MAX(CAST(SUBSTRING(order_number FROM '^BR-([0-9]+)$') AS integer)) FROM orders WHERE order_number ~ '^BR-[0-9]+$'),
+            1042
+          )
+        ),
+        true
+      )
+    `);
 
     // Seed the Dove Deodorant demo product strictly once so deleting it stays permanent
     const flagRows = await db
@@ -508,6 +629,58 @@ export async function updateProductById(
   }
 }
 
+export async function getProductWithVariantsById(id: string): Promise<Product | null> {
+  try {
+    const [row] = await db.select().from(products).where(eq(products.id, id)).limit(1);
+    if (!row) return null;
+    const variantRows = await db
+      .select()
+      .from(productVariants)
+      .where(eq(productVariants.productId, id))
+      .orderBy(asc(productVariants.sortOrder));
+    return mapProductRow(row, variantRows);
+  } catch (error) {
+    wrapDbError('getProductWithVariantsById', error);
+  }
+}
+
+export async function collectAllReferencedImageUrls(excludeProductId?: string): Promise<Set<string>> {
+  try {
+    const urls = new Set<string>();
+
+    const prodRows = excludeProductId
+      ? await db.select({ image: products.image }).from(products).where(ne(products.id, excludeProductId))
+      : await db.select({ image: products.image }).from(products);
+    for (const r of prodRows) {
+      if (r.image && r.image.trim()) urls.add(r.image.trim());
+    }
+
+    const variantRows = excludeProductId
+      ? await db
+          .select({ image: productVariants.image })
+          .from(productVariants)
+          .where(ne(productVariants.productId, excludeProductId))
+      : await db.select({ image: productVariants.image }).from(productVariants);
+    for (const v of variantRows) {
+      if (v.image && v.image.trim()) urls.add(v.image.trim());
+    }
+
+    const catRows = await db.select({ image: categories.image }).from(categories);
+    for (const c of catRows) {
+      if (c.image && c.image.trim()) urls.add(c.image.trim());
+    }
+
+    const content = await getSiteContent();
+    if (content?.heroImage && content.heroImage.trim()) {
+      urls.add(content.heroImage.trim());
+    }
+
+    return urls;
+  } catch (error) {
+    wrapDbError('collectAllReferencedImageUrls', error);
+  }
+}
+
 export async function deleteProductById(id: string): Promise<boolean> {
   try {
     const deleted = await db
@@ -606,10 +779,55 @@ export async function listCustomers() {
 
 export async function createOrderFromCheckout(
   customer: CustomerInfo,
-  requestedItems: { productId: string; variant: string; quantity: number }[]
-): Promise<Order> {
+  requestedItems: { productId: string; variant: string; quantity: number }[],
+  clientRequestId?: string
+): Promise<{ order: Order; deduplicated: boolean }> {
   try {
+    const cleanRequestId = clientRequestId?.trim() || null;
+
     return await db.transaction(async (tx) => {
+      if (cleanRequestId) {
+        const existingOrders = await tx
+          .select()
+          .from(orders)
+          .where(eq(orders.clientRequestId, cleanRequestId))
+          .limit(1);
+        const existing = existingOrders[0];
+        if (existing) {
+          const existingItems = await tx
+            .select()
+            .from(orderItems)
+            .where(eq(orderItems.orderId, existing.id));
+          return {
+            deduplicated: true,
+            order: {
+              id: existing.id,
+              orderNumber: existing.orderNumber,
+              customer: {
+                fullName: existing.customerFullName,
+                phone: existing.customerPhone,
+                state: existing.customerState,
+                city: existing.customerCity,
+                address: existing.customerAddress,
+                paymentMethod: (existing.customerPaymentMethod as PaymentMethod | null) ?? undefined,
+                notes: existing.customerNotes ?? undefined,
+              },
+              items: existingItems.map((it) => ({
+                productId: it.productId || '',
+                productName: it.productName,
+                variant: it.variant,
+                price: Number(it.price),
+                quantity: it.quantity,
+                image: it.image,
+              })),
+              total: Number(existing.total),
+              status: existing.status as OrderStatus,
+              createdAt: existing.createdAt.toISOString(),
+            },
+          };
+        }
+      }
+
       const productIds = Array.from(new Set(requestedItems.map((i) => i.productId)));
       const dbProducts = await tx
         .select()
@@ -686,6 +904,11 @@ export async function createOrderFromCheckout(
             image: matchedVariant.image || prod.image,
           });
         } else {
+          if (!prod.inStock) {
+            const err = new Error('INSUFFICIENT_STOCK') as Error & { variantName?: string };
+            err.variantName = prod.name;
+            throw err;
+          }
           resolvedItems.push({
             productId: prod.id,
             productName: prod.name,
@@ -739,15 +962,18 @@ export async function createOrderFromCheckout(
         })
         .returning();
 
-      const existingOrdersCount = (await tx.select({ id: orders.id }).from(orders)).length;
+      const seqRes = await tx.execute(sql`SELECT nextval('order_number_seq') AS num`);
+      const seqRow = (seqRes.rows?.[0] ?? {}) as { num?: string | number };
+      const nextSeqNum = Number(seqRow.num) || Math.floor(Date.now() / 1000);
       const orderId = `ord-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-      const orderNumber = `BR-${1043 + existingOrdersCount}`;
+      const orderNumber = `BR-${nextSeqNum}`;
 
       const [createdOrder] = await tx
         .insert(orders)
         .values({
           id: orderId,
           orderNumber,
+          clientRequestId: cleanRequestId,
           customerId: savedCustomer.id,
           customerFullName: customer.fullName.trim(),
           customerPhone: cleanPhone,
@@ -774,21 +1000,24 @@ export async function createOrderFromCheckout(
       );
 
       return {
-        id: createdOrder.id,
-        orderNumber: createdOrder.orderNumber,
-        customer: {
-          fullName: createdOrder.customerFullName,
-          phone: createdOrder.customerPhone,
-          state: createdOrder.customerState,
-          city: createdOrder.customerCity,
-          address: createdOrder.customerAddress,
-          paymentMethod: (createdOrder.customerPaymentMethod as PaymentMethod | null) ?? undefined,
-          notes: createdOrder.customerNotes ?? undefined,
+        deduplicated: false,
+        order: {
+          id: createdOrder.id,
+          orderNumber: createdOrder.orderNumber,
+          customer: {
+            fullName: createdOrder.customerFullName,
+            phone: createdOrder.customerPhone,
+            state: createdOrder.customerState,
+            city: createdOrder.customerCity,
+            address: createdOrder.customerAddress,
+            paymentMethod: (createdOrder.customerPaymentMethod as PaymentMethod | null) ?? undefined,
+            notes: createdOrder.customerNotes ?? undefined,
+          },
+          items: resolvedItems,
+          total: Number(createdOrder.total),
+          status: createdOrder.status as OrderStatus,
+          createdAt: createdOrder.createdAt.toISOString(),
         },
-        items: resolvedItems,
-        total: Number(createdOrder.total),
-        status: createdOrder.status as OrderStatus,
-        createdAt: createdOrder.createdAt.toISOString(),
       };
     });
   } catch (error) {
@@ -817,6 +1046,108 @@ export async function updateOrderStatusById(
     return updated.length > 0;
   } catch (error) {
     wrapDbError('updateOrderStatusById', error);
+  }
+}
+
+export async function createContactMessage(
+  input: {
+    customerName: string;
+    phone: string;
+    subject: string;
+    message: string;
+  },
+  clientRequestId?: string
+): Promise<{ message: CustomerMessage; deduplicated: boolean }> {
+  try {
+    const cleanRequestId = clientRequestId?.trim() || null;
+
+    if (cleanRequestId) {
+      const existing = await db
+        .select()
+        .from(contactMessages)
+        .where(eq(contactMessages.clientRequestId, cleanRequestId))
+        .limit(1);
+      if (existing[0]) {
+        const row = existing[0];
+        return {
+          deduplicated: true,
+          message: {
+            id: row.id,
+            customerName: row.customerName,
+            phone: row.phone,
+            subject: row.subject,
+            message: row.message,
+            status: row.status as MessageStatus,
+            createdAt: row.createdAt.toISOString(),
+          },
+        };
+      }
+    }
+
+    const msgId = `msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const [inserted] = await db
+      .insert(contactMessages)
+      .values({
+        id: msgId,
+        clientRequestId: cleanRequestId,
+        customerName: input.customerName.trim(),
+        phone: input.phone.trim(),
+        subject: input.subject.trim(),
+        message: input.message.trim(),
+        status: 'new',
+      })
+      .returning();
+
+    return {
+      deduplicated: false,
+      message: {
+        id: inserted.id,
+        customerName: inserted.customerName,
+        phone: inserted.phone,
+        subject: inserted.subject,
+        message: inserted.message,
+        status: inserted.status as MessageStatus,
+        createdAt: inserted.createdAt.toISOString(),
+      },
+    };
+  } catch (error) {
+    wrapDbError('createContactMessage', error);
+  }
+}
+
+export async function listContactMessages(): Promise<CustomerMessage[]> {
+  try {
+    const rows = await db
+      .select()
+      .from(contactMessages)
+      .orderBy(desc(contactMessages.createdAt));
+    return rows.map((row) => ({
+      id: row.id,
+      customerName: row.customerName,
+      phone: row.phone,
+      subject: row.subject,
+      message: row.message,
+      status: row.status as MessageStatus,
+      createdAt: row.createdAt.toISOString(),
+    }));
+  } catch (error) {
+    wrapDbError('listContactMessages', error);
+  }
+}
+
+export async function updateContactMessageStatusById(
+  id: string,
+  status: MessageStatus
+): Promise<boolean> {
+  try {
+    const updated = await db
+      .update(contactMessages)
+      .set({ status })
+      .where(eq(contactMessages.id, id))
+      .returning({ id: contactMessages.id });
+    return updated.length > 0;
+  } catch (error) {
+    wrapDbError('updateContactMessageStatusById', error);
   }
 }
 

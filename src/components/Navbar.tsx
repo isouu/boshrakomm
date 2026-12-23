@@ -5,6 +5,7 @@ import type { AppRoute } from '../types/store';
 import { matchesArabicQuery } from '../utils/arabicSearch';
 import { formatPrice } from '../utils/format';
 import { BrandLogo } from './BrandLogo';
+import { OrderNowMarquee } from './OrderNowMarquee';
 import { SafeImage } from './SafeImage';
 
 const NAV_LINKS: { label: string; route: AppRoute; match: AppRoute['name'] }[] = [
@@ -30,14 +31,12 @@ export function Navbar() {
     setSearchQuery,
   } = useStore();
 
-  const [navVisible, setNavVisible] = useState(true);
   const [badgePop, setBadgePop] = useState(false);
 
   const headerRef = useRef<HTMLElement | null>(null);
   const searchPanelRef = useRef<HTMLDivElement | null>(null);
   const desktopSearchInputRef = useRef<HTMLInputElement | null>(null);
   const mobileSearchInputRef = useRef<HTMLInputElement | null>(null);
-  const lastScrollYRef = useRef(0);
   const prevCartCountRef = useRef(cartCount);
   const popTimerRef = useRef<number | null>(null);
 
@@ -45,53 +44,31 @@ export function Navbar() {
   const menuOpen = activePanel === 'menu';
   const cartOpen = activePanel === 'cart';
 
-  // Keep --navbar-height CSS variable synced for the mini-cart sliding beneath the bar
+  // Keep --navbar-height CSS variable synced for sliding panels beneath the bar
   useEffect(() => {
     const el = headerRef.current;
     if (!el) return;
+    let rafId = 0;
     const syncHeight = () => {
-      const h = Math.round(el.getBoundingClientRect().height);
-      if (h > 0) {
-        document.documentElement.style.setProperty('--navbar-height', `${h}px`);
+      rafId = 0;
+      const bottom = Math.round(el.getBoundingClientRect().bottom);
+      if (bottom > 0) {
+        document.documentElement.style.setProperty('--navbar-height', `${bottom}px`);
       }
     };
-    syncHeight();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(syncHeight);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  // Hide header upward when scrolling down, return smoothly when scrolling up
-  useEffect(() => {
-    let ticking = false;
     const onScroll = () => {
-      if (ticking) return;
-      ticking = true;
-      window.requestAnimationFrame(() => {
-        const y = window.scrollY;
-        const prev = lastScrollYRef.current;
-        if (y < 48 || activePanel !== 'none') {
-          setNavVisible(true);
-        } else if (y > prev + 6) {
-          setNavVisible(false);
-        } else if (y < prev - 6) {
-          setNavVisible(true);
-        }
-        lastScrollYRef.current = y;
-        ticking = false;
-      });
+      if (!rafId) rafId = window.requestAnimationFrame(syncHeight);
     };
+    syncHeight();
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, [activePanel]);
-
-  // Always show header when any panel is opened
-  useEffect(() => {
-    if (activePanel !== 'none') {
-      setNavVisible(true);
-    }
-  }, [activePanel]);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncHeight) : null;
+    ro?.observe(el);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      ro?.disconnect();
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, []);
 
   // Gentle jump/pop on cart count badge when items are added
   useEffect(() => {
@@ -133,8 +110,10 @@ export function Navbar() {
     return products
       .filter((p) => {
         const cat = getCategoryById(p.categoryId);
+        const variantNames = p.variantOptions?.map((v) => v.name) ?? p.variants ?? [];
+        const notes = p.notes ?? [];
         return matchesArabicQuery(
-          [p.name, p.shortDescription, p.brand, cat?.name || ''],
+          [p.name, p.shortDescription, p.brand, cat?.name || '', ...variantNames, ...notes],
           q
         );
       })
@@ -174,11 +153,10 @@ export function Navbar() {
 
   return (
     <>
+      <OrderNowMarquee />
       <header
         ref={headerRef}
-        className={`navbar-shell sticky top-0 z-40 border-b border-[#EAEAEA] bg-white ${
-          navVisible || activePanel !== 'none' ? 'navbar-visible' : 'navbar-hidden'
-        }`}
+        className="sticky top-0 z-40 border-b border-[#EAEAEA] bg-white"
       >
         <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8">
           {/* Main Row */}
@@ -343,7 +321,12 @@ export function Navbar() {
                 <button
                   key={item.label}
                   type="button"
-                  onClick={() => navigate(item.route)}
+                  onClick={() => {
+                    if (item.match === 'home' || item.match === 'products' || item.match === 'categories') {
+                      setSearchQuery('');
+                    }
+                    navigate(item.route);
+                  }}
                   className={`relative py-2 text-sm font-medium whitespace-nowrap ${
                     active ? 'text-[#29182B]' : 'text-[#595456] hover:text-[#29182B]'
                   }`}
@@ -506,7 +489,12 @@ export function Navbar() {
                 <button
                   key={item.label}
                   type="button"
-                  onClick={() => navigate(item.route)}
+                  onClick={() => {
+                    if (item.match === 'home' || item.match === 'products' || item.match === 'categories') {
+                      setSearchQuery('');
+                    }
+                    navigate(item.route);
+                  }}
                   className={`flex min-h-[44px] items-center justify-between rounded-xl px-4 text-right text-[15px] font-medium ${
                     active ? 'bg-[#FAF8F9] text-[#29182B]' : 'text-[#1E1B1C] hover:bg-[#FAF8F9]'
                   }`}
@@ -516,6 +504,28 @@ export function Navbar() {
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={() => navigate({ name: 'about' })}
+              className={`flex min-h-[44px] items-center justify-between rounded-xl px-4 text-right text-[15px] ${
+                route.name === 'about'
+                  ? 'bg-[#FAF8F9] font-medium text-[#29182B]'
+                  : 'text-[#595456] hover:bg-[#FAF8F9] hover:text-[#29182B]'
+              }`}
+            >
+              <span>قصتنا</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate({ name: 'faq' })}
+              className={`flex min-h-[44px] items-center justify-between rounded-xl px-4 text-right text-[15px] ${
+                route.name === 'faq'
+                  ? 'bg-[#FAF8F9] font-medium text-[#29182B]'
+                  : 'text-[#595456] hover:bg-[#FAF8F9] hover:text-[#29182B]'
+              }`}
+            >
+              <span>الأسئلة الشائعة</span>
+            </button>
             <button
               type="button"
               onClick={() => navigate({ name: 'terms' })}
