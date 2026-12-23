@@ -38,7 +38,7 @@ import type {
 const INITIAL_ADMIN_EMAIL = 'lamoudiisra@gmail.com';
 const PRIMARY_ADMIN_ID = 'primary';
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const LOGIN_MAX_FAILURES = 5;
+const LOGIN_MAX_FAILURES = 3;
 
 // In-memory fallback used ONLY when DATABASE_URL is not configured (e.g., preview without DB)
 const memCategories: Category[] = [...initialCategories];
@@ -1241,6 +1241,24 @@ export async function updateOrderStatusById(
     return updated.length > 0;
   } catch (error) {
     wrapDbError('updateOrderStatusById', error);
+  }
+}
+
+export async function deleteOrderById(id: string): Promise<boolean> {
+  if (!assertDbReadyOrDevFallback() || !db) {
+    const idx = memOrders.findIndex((o) => o.id === id);
+    if (idx === -1) return false;
+    memOrders.splice(idx, 1);
+    return true;
+  }
+  try {
+    const deleted = await db
+      .delete(orders)
+      .where(eq(orders.id, id))
+      .returning({ id: orders.id });
+    return deleted.length > 0;
+  } catch (error) {
+    wrapDbError('deleteOrderById', error);
   }
 }
 

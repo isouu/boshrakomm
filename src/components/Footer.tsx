@@ -112,15 +112,6 @@ export function Footer() {
                   الشروط والأحكام
                 </button>
               </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() => navigate({ name: 'contact' })}
-                  className="transition-colors hover:text-[#E0C58A]"
-                >
-                  تواصل معنا
-                </button>
-              </li>
             </ul>
           </div>
 

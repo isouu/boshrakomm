@@ -18,11 +18,11 @@ import {
   collectAllReferencedImageUrls,
   createAdminSession,
   createCategory,
-  createContactMessage,
   createOrderFromCheckout,
   createProduct,
   deleteAdminSession,
   deleteCategoryById,
+  deleteOrderById,
   deleteProductById,
   ensureVariantSchemaAndDemoSeed,
   ensureWhatsappNumberUpdate,
@@ -32,7 +32,6 @@ import {
   getProductWithVariantsById,
   getSiteContent,
   listCategories,
-  listContactMessages,
   listCustomers,
   listOrders,
   listProducts,
@@ -42,7 +41,6 @@ import {
   saveSiteContent,
   seedDatabase,
   updateCategoryById,
-  updateContactMessageStatusById,
   updateOrderStatusById,
   updateProductById,
 } from '../db/repository.ts';
@@ -55,6 +53,7 @@ import {
   hashOpaqueToken,
   hashPassword,
   isOriginAllowedForRequest,
+  MAX_FAILED_ATTEMPTS,
   SESSION_TTL_MS,
   setAdminSessionCookie,
   sleep,
@@ -89,7 +88,6 @@ import {
 } from '../middleware/auth.ts';
 import type {
   Category,
-  MessageStatus,
   OrderStatus,
   Product,
   ProductVariant,
@@ -105,8 +103,6 @@ const VALID_ORDER_STATUSES = new Set<OrderStatus>([
   'completed',
   'cancelled',
 ]);
-
-const VALID_MESSAGE_STATUSES = new Set<MessageStatus>(['new', 'read', 'replied']);
 
 const inflightIdempotentRequests = new Map<string, Promise<unknown>>();
 
@@ -520,67 +516,6 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // Public Customer Contact Message — saves to PostgreSQL first, then notifies Admin SSE
-  app.post('/api/messages', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    try {
-      await ensureSeededOnce();
-      const body = req.body as Record<string, unknown>;
-      const customerName = typeof body?.customerName === 'string' ? body.customerName.trim() : '';
-      const phone = typeof body?.phone === 'string' ? body.phone.trim() : '';
-      const subject = typeof body?.subject === 'string' ? body.subject.trim().slice(0, 120) : '';
-      const message = typeof body?.message === 'string' ? body.message.trim() : '';
-
-      if (customerName.length < 2) {
-        res.status(400).json({ error: 'يرجى إدخال اسمك الكامل.' });
-        return;
-      }
-      if (phone.replace(/[^\d]/g, '').length < 9) {
-        res.status(400).json({ error: 'يرجى إدخال رقم هاتف صحيح (9 أرقام على الأقل).' });
-        return;
-      }
-      if (message.length < 5 || message.length > 2000) {
-        res.status(400).json({ error: 'يرجى كتابة نص الرسالة (5 أحرف على الأقل).' });
-        return;
-      }
-
-      const clientRequestId = extractClientRequestId(req);
-      const flightKey = clientRequestId ? `msg:${clientRequestId}` : null;
-
-      let result: Awaited<ReturnType<typeof createContactMessage>>;
-      if (flightKey) {
-        let pending = inflightIdempotentRequests.get(flightKey) as
-          | Promise<Awaited<ReturnType<typeof createContactMessage>>>
-          | undefined;
-        if (!pending) {
-          pending = createContactMessage(
-            { customerName, phone, subject, message },
-            clientRequestId
-          );
-          inflightIdempotentRequests.set(flightKey, pending);
-        }
-        try {
-          result = await pending;
-        } finally {
-          if (inflightIdempotentRequests.get(flightKey) === pending) {
-            inflightIdempotentRequests.delete(flightKey);
-          }
-        }
-      } else {
-        result = await createContactMessage({ customerName, phone, subject, message });
-      }
-
-      if (!result.deduplicated) {
-        broadcastAdminEvent('message:created', result.message);
-      }
-
-      res.status(result.deduplicated ? 200 : 201).json({ message: result.message });
-    } catch (error) {
-      console.error('[API POST /api/messages]', error);
-      res.status(500).json({ error: 'تعذّر إرسال الرسالة حالياً. يرجى المحاولة مجدداً.' });
-    }
-  });
-
   // Admin Auth Status (never returns credentials or hashes)
   app.get('/api/auth/status', async (req, res) => {
     try {
@@ -690,7 +625,9 @@ export function createApiApp(): express.Express {
         res.setHeader('Retry-After', String(attemptStatus.retryAfterSeconds));
         const minutes = Math.max(1, Math.ceil(attemptStatus.retryAfterSeconds / 60));
         res.status(429).json({
-          error: `تم تجاوز عدد المحاولات المسموح به. يرجى المحاولة مرة أخرى بعد ${minutes} دقيقة.`,
+          error: `تم تجاوز عدد المحاولات المسموح به (3 محاولات). يرجى المحاولة مرة أخرى بعد ${minutes} دقيقة.`,
+          locked: true,
+          redirectHome: true,
         });
         return;
       }
@@ -710,11 +647,20 @@ export function createApiApp(): express.Express {
         if (nextStatus.locked) {
           res.setHeader('Retry-After', String(nextStatus.retryAfterSeconds));
           res.status(429).json({
-            error: 'تم قفل تسجيل الدخول مؤقتاً بسبب كثرة المحاولات الخاطئة. يرجى الانتظار 15 دقيقة.',
+            error: 'تم إدخال كلمة المرور بشكل خاطئ 3 مرات. تم قفل تسجيل الدخول مؤقتاً وإعادتك إلى الصفحة الرئيسية.',
+            locked: true,
+            redirectHome: true,
           });
           return;
         }
-        res.status(401).json({ error: 'كلمة المرور غير صحيحة.' });
+        const attemptsRemaining = Math.max(0, MAX_FAILED_ATTEMPTS - nextStatus.failedCount);
+        res.status(401).json({
+          error:
+            attemptsRemaining === 1
+              ? 'كلمة المرور غير صحيحة. تبقّت محاولة واحدة قبل العودة للصفحة الرئيسية.'
+              : `كلمة المرور غير صحيحة. تبقّت ${attemptsRemaining} محاولات.`,
+          attemptsRemaining,
+        });
         return;
       }
 
@@ -853,7 +799,7 @@ export function createApiApp(): express.Express {
     registerAdminSseClient(req, res, sessionHash);
   });
 
-  // Admin: Orders, Messages & Customers (never cached in shared cache)
+  // Admin: Orders & Customers (never cached in shared cache)
   app.get('/api/orders', requireAdminSession, async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
@@ -888,37 +834,24 @@ export function createApiApp(): express.Express {
     }
   });
 
-  app.get('/api/messages', requireAdminSession, async (_req, res) => {
+  app.delete('/api/orders/:id', requireAdminSession, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
-      await ensureSeededOnce();
-      const rows = await listContactMessages();
-      res.json({ messages: rows });
-    } catch (error) {
-      console.error('[API GET /api/messages]', error);
-      res.status(500).json({ error: 'تعذّر تحميل رسائل العملاء.' });
-    }
-  });
-
-  app.patch('/api/messages/:id/status', requireAdminSession, async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    try {
-      const id = String(req.params['id'] || '');
-      const status = req.body?.status as MessageStatus;
-      if (!id || !VALID_MESSAGE_STATUSES.has(status)) {
-        res.status(400).json({ error: 'حالة الرسالة غير صالحة.' });
+      const id = String(req.params['id'] || '').trim();
+      if (!id || id.length > 120) {
+        res.status(400).json({ error: 'معرّف الطلب غير صالح.' });
         return;
       }
-      const updated = await updateContactMessageStatusById(id, status);
-      if (!updated) {
-        res.status(404).json({ error: 'الرسالة غير موجودة.' });
+      const deleted = await deleteOrderById(id);
+      if (!deleted) {
+        res.status(404).json({ error: 'الطلب غير موجود.' });
         return;
       }
-      broadcastAdminEvent('message:updated', { id, status });
-      res.json({ ok: true });
+      broadcastAdminEvent('order:deleted', { id });
+      res.json({ ok: true, id });
     } catch (error) {
-      console.error('[API PATCH /api/messages/:id/status]', error);
-      res.status(500).json({ error: 'تعذّر تحديث حالة الرسالة.' });
+      console.error('[API DELETE /api/orders/:id]', error);
+      res.status(500).json({ error: 'تعذّر حذف الطلب.' });
     }
   });
 

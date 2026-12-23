@@ -1,9 +1,16 @@
-import { ArrowLeft, Check } from 'lucide-react';
-import { STORE_CONFIG } from '../config/store';
+import { ArrowLeft, Check, MessageCircle } from 'lucide-react';
+import { STORE_CONFIG, isValidWhatsAppNumber } from '../config/store';
 import { useStore } from '../context/StoreContext';
+import { buildWhatsAppUrl } from '../utils/format';
 
 export function TermsPage() {
-  const { navigate, siteContent } = useStore();
+  const { siteContent } = useStore();
+  const hasValidWa = isValidWhatsAppNumber(siteContent.whatsapp);
+  const brandTitle = siteContent.brandName || STORE_CONFIG.brandName;
+  const whatsappLink = buildWhatsAppUrl(
+    hasValidWa ? siteContent.whatsapp : '',
+    `السلام عليكم متجر ${brandTitle}، لدي استفسار بخصوص الشروط والأحكام.`
+  );
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-12 sm:px-6 lg:px-8 lg:py-16">
@@ -37,14 +44,16 @@ export function TermsPage() {
             تواصل معنا عبر قنواتنا الرسمية وسنكون سعداء بخدمتك.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => navigate({ name: 'contact' })}
+        <a
+          href={whatsappLink}
+          target="_blank"
+          rel="noopener noreferrer"
           className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#29182B] px-5 text-sm font-semibold text-white hover:bg-[#3C253F] sm:w-auto"
         >
-          <span>اتصل بنا</span>
+          <MessageCircle className="h-4 w-4 shrink-0 text-[#E0C58A]" strokeWidth={1.8} />
+          <span>تواصل عبر واتساب</span>
           <ArrowLeft className="h-4 w-4 shrink-0" />
-        </button>
+        </a>
       </div>
     </div>
   );

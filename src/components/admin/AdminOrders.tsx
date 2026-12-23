@@ -8,10 +8,12 @@ import {
   MessageCircle,
   Package,
   Search,
+  Trash2,
   Truck,
   X,
   XCircle,
 } from 'lucide-react';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { SafeImage } from '../SafeImage';
 import { useStore } from '../../context/StoreContext';
 import type { Order, OrderStatus } from '../../types/store';
@@ -50,10 +52,12 @@ export function AdminOrders({
   initialSelectedOrderId = null,
   onClearInitialSelection,
 }: AdminOrdersProps) {
-  const { orders, updateOrderStatus, siteContent } = useStore();
+  const { orders, updateOrderStatus, deleteOrder, siteContent } = useStore();
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'all'>('all');
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(initialSelectedOrderId);
+  const [orderToDelete, setOrderToDelete] = useState<Order | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const detailsRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -109,6 +113,22 @@ export function AdminOrders({
       setTimeout(() => {
         detailsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 60);
+    }
+  };
+
+  const handleConfirmDeleteOrder = async () => {
+    if (!orderToDelete || deleting) return;
+    setDeleting(true);
+    try {
+      const ok = await deleteOrder(orderToDelete.id);
+      if (ok) {
+        if (selectedOrderId === orderToDelete.id) {
+          setSelectedOrderId(null);
+        }
+        setOrderToDelete(null);
+      }
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -220,7 +240,7 @@ export function AdminOrders({
                   </th>
                   <th className="px-4 py-3.5 font-medium">الحالة (اضغط للتعديل)</th>
                   <th className="px-4 py-3.5 text-left font-medium">المجموع</th>
-                  <th className="px-4 py-3.5 text-center font-medium">التفاصيل</th>
+                  <th className="px-4 py-3.5 text-center font-medium">الإجراءات</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EAEAEA]">
@@ -303,20 +323,31 @@ export function AdminOrders({
                           className="px-4 py-3.5 text-center"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <button
-                            type="button"
-                            onClick={() => openOrderDetails(ord.id)}
-                            aria-label={`عرض تفاصيل الطلب ${ord.orderNumber}`}
-                            title="عرض تفاصيل الطلب"
-                            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
-                              active
-                                ? 'border-[#29182B] bg-[#29182B] text-white'
-                                : 'border-[#EAEAEA] bg-white text-[#29182B] hover:border-[#C5A059] hover:bg-[#FAF8F9]'
-                            }`}
-                          >
-                            <Eye className="h-3.5 w-3.5 shrink-0" />
-                            <span>عرض</span>
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openOrderDetails(ord.id)}
+                              aria-label={`عرض تفاصيل الطلب ${ord.orderNumber}`}
+                              title="عرض تفاصيل الطلب"
+                              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                                active
+                                  ? 'border-[#29182B] bg-[#29182B] text-white'
+                                  : 'border-[#EAEAEA] bg-white text-[#29182B] hover:border-[#C5A059] hover:bg-[#FAF8F9]'
+                              }`}
+                            >
+                              <Eye className="h-3.5 w-3.5 shrink-0" />
+                              <span>عرض</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setOrderToDelete(ord)}
+                              aria-label={`حذف الطلب ${ord.orderNumber}`}
+                              title="حذف الطلب"
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#F0DFE3] bg-[#FDF7F8] text-[#8F3D4B] transition-colors hover:border-[#8F3D4B] hover:bg-[#8F3D4B] hover:text-white"
+                            >
+                              <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -450,21 +481,48 @@ export function AdminOrders({
               </span>
             </div>
 
-            <a
-              href={buildWhatsAppUrl(
-                selectedOrder.customer.phone,
-                `مرحباً ${selectedOrder.customer.fullName}، نتواصل معك من متجر ${siteContent.brandName} بخصوص طلبك رقم ${selectedOrder.orderNumber}.`
-              )}
-              target="_blank"
-              rel="noreferrer"
-              className="mt-5 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-[#C5A059] bg-white text-xs font-semibold text-[#29182B] transition-colors hover:border-[#29182B] hover:bg-[#29182B] hover:text-white"
-            >
-              <MessageCircle className="h-4 w-4 text-[#C5A059]" />
-              <span>التواصل مع العميل عبر WhatsApp</span>
-            </a>
+            <div className="mt-5 flex flex-col gap-2.5">
+              <a
+                href={buildWhatsAppUrl(
+                  selectedOrder.customer.phone,
+                  `مرحباً ${selectedOrder.customer.fullName}، نتواصل معك من متجر ${siteContent.brandName} بخصوص طلبك رقم ${selectedOrder.orderNumber}.`
+                )}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-[#C5A059] bg-white text-xs font-semibold text-[#29182B] transition-colors hover:border-[#29182B] hover:bg-[#29182B] hover:text-white"
+              >
+                <MessageCircle className="h-4 w-4 text-[#C5A059]" />
+                <span>التواصل مع العميل عبر WhatsApp</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setOrderToDelete(selectedOrder)}
+                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-[#F0DFE3] bg-[#FDF7F8] text-xs font-semibold text-[#8F3D4B] transition-colors hover:border-[#8F3D4B] hover:bg-[#8F3D4B] hover:text-white"
+              >
+                <Trash2 className="h-4 w-4 shrink-0" />
+                <span>حذف هذا الطلب نهائياً</span>
+              </button>
+            </div>
           </aside>
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(orderToDelete)}
+        title="حذف الطلب نهائياً"
+        description={
+          orderToDelete
+            ? `هل أنت متأكد من حذف الطلب رقم ${orderToDelete.orderNumber} للعميل «${orderToDelete.customer.fullName}»؟ لا يمكن التراجع عن هذا الإجراء.`
+            : ''
+        }
+        confirmLabel="نعم، حذف الطلب"
+        loadingLabel="جاري الحذف..."
+        loading={deleting}
+        onConfirm={() => void handleConfirmDeleteOrder()}
+        onCancel={() => {
+          if (!deleting) setOrderToDelete(null);
+        }}
+      />
     </div>
   );
 }

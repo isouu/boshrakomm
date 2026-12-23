@@ -12,7 +12,6 @@ const NAV_LINKS: { label: string; route: AppRoute; match: AppRoute['name'] }[] =
   { label: 'الرئيسية', route: { name: 'home' }, match: 'home' },
   { label: 'المنتجات', route: { name: 'products', filter: 'all' }, match: 'products' },
   { label: 'التصنيفات', route: { name: 'categories' }, match: 'categories' },
-  { label: 'تواصل معنا', route: { name: 'contact' }, match: 'contact' },
 ];
 
 export function Navbar() {

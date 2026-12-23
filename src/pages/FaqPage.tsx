@@ -1,11 +1,19 @@
 import { useState } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, MessageCircle } from 'lucide-react';
+import { STORE_CONFIG, isValidWhatsAppNumber } from '../config/store';
 import { initialFaqs } from '../data/mockData';
 import { useStore } from '../context/StoreContext';
+import { buildWhatsAppUrl } from '../utils/format';
 
 export function FaqPage() {
-  const { navigate } = useStore();
+  const { siteContent } = useStore();
   const [openId, setOpenId] = useState<string>(initialFaqs[0].id);
+  const hasValidWa = isValidWhatsAppNumber(siteContent.whatsapp);
+  const brandTitle = siteContent.brandName || STORE_CONFIG.brandName;
+  const whatsappLink = buildWhatsAppUrl(
+    hasValidWa ? siteContent.whatsapp : '',
+    `السلام عليكم متجر ${brandTitle}، لدي سؤال حول منتجاتكم.`
+  );
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-12 sm:px-6 lg:px-8 lg:py-16">
@@ -46,13 +54,15 @@ export function FaqPage() {
       <div className="mt-12 rounded-2xl border border-[#EAEAEA] bg-[#FFFFFF] p-8 text-center">
         <h2 className="text-lg font-semibold text-[#29182B]">لديك سؤال آخر؟</h2>
         <p className="mt-1.5 text-sm text-[#595456]">يسعدنا الرد عليك مباشرة ومساعدتك في اختيار الأنسب.</p>
-        <button
-          type="button"
-          onClick={() => navigate({ name: 'contact' })}
-          className="mt-5 rounded-lg bg-[#29182B] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#3C253F]"
+        <a
+          href={whatsappLink}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-5 inline-flex items-center justify-center gap-2 rounded-lg bg-[#29182B] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#3C253F]"
         >
-          تواصل معنا
-        </button>
+          <MessageCircle className="h-4 w-4 shrink-0 text-[#E0C58A]" strokeWidth={1.8} />
+          <span>تواصل عبر واتساب</span>
+        </a>
       </div>
     </div>
   );

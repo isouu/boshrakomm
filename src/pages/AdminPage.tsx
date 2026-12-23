@@ -8,7 +8,6 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
-  Mail,
   Package,
   RefreshCw,
   Settings2,
@@ -17,7 +16,6 @@ import {
 } from 'lucide-react';
 import { AdminCategories } from '../components/admin/AdminCategories';
 import { AdminContent } from '../components/admin/AdminContent';
-import { AdminMessages } from '../components/admin/AdminMessages';
 import { AdminOrders } from '../components/admin/AdminOrders';
 import { AdminOverview } from '../components/admin/AdminOverview';
 import { AdminProducts } from '../components/admin/AdminProducts';
@@ -25,14 +23,13 @@ import { AdminSecuritySettings } from '../components/admin/AdminSecuritySettings
 import { BrandLogo } from '../components/BrandLogo';
 import { useStore } from '../context/StoreContext';
 
-type AdminTab = 'overview' | 'products' | 'categories' | 'orders' | 'messages' | 'content' | 'security';
+type AdminTab = 'overview' | 'products' | 'categories' | 'orders' | 'content' | 'security';
 
 const TABS: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'overview', label: 'لوحة المعلومات', icon: LayoutDashboard },
   { id: 'products', label: 'المنتجات', icon: Package },
   { id: 'categories', label: 'التصنيفات', icon: FolderKanban },
   { id: 'orders', label: 'الطلبات', icon: ShoppingCart },
-  { id: 'messages', label: 'الرسائل', icon: Mail },
   { id: 'content', label: 'محتوى الموقع', icon: Settings2 },
   { id: 'security', label: 'الأمان وكلمة المرور', icon: ShieldCheck },
 ];
@@ -51,13 +48,11 @@ export function AdminPage() {
     logoutAdminDemo,
     refreshAdminAuthStatus,
     orders,
-    messages,
     navigate,
     siteContent,
   } = useStore();
 
   const newOrdersCount = orders.filter((o) => o.status === 'new').length;
-  const newMessagesCount = messages.filter((m) => m.status === 'new').length;
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
   const [password, setPassword] = useState('');
@@ -79,6 +74,8 @@ export function AdminPage() {
     }
     const ok = await loginAdminWithPassword(password);
     if (ok) {
+      setPassword('');
+    } else {
       setPassword('');
     }
   };
@@ -338,12 +335,7 @@ export function AdminPage() {
             {TABS.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
-              const badgeCount =
-                tab.id === 'orders'
-                  ? newOrdersCount
-                  : tab.id === 'messages'
-                  ? newMessagesCount
-                  : 0;
+              const badgeCount = tab.id === 'orders' ? newOrdersCount : 0;
               const showBadge = badgeCount > 0;
               return (
                 <button
@@ -408,28 +400,6 @@ export function AdminPage() {
               </span>
             </button>
           )}
-          {newMessagesCount > 0 && activeTab !== 'messages' && (
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('messages');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className="mb-6 flex w-full flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E6D9BE] bg-[#FBF8F1] px-4 py-3 text-right transition-colors hover:border-[#C5A059] hover:bg-[#F5EFE0]"
-            >
-              <span className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#29182B]">
-                <Mail className="h-4 w-4 shrink-0 text-[#C5A059]" />
-                <span>
-                  {newMessagesCount === 1
-                    ? 'لديك رسالة عميل جديدة غير مقروءة'
-                    : `لديك ${newMessagesCount} رسائل عملاء جديدة`}
-                </span>
-              </span>
-              <span className="text-xs font-semibold text-[#29182B] underline underline-offset-4">
-                عرض الرسائل
-              </span>
-            </button>
-          )}
           {activeTab === 'overview' && (
             <AdminOverview
               onGoToTab={(tab) => {
@@ -451,7 +421,6 @@ export function AdminPage() {
               onClearInitialSelection={() => setPendingOrderId(null)}
             />
           )}
-          {activeTab === 'messages' && <AdminMessages />}
           {activeTab === 'content' && (
             <AdminContent
               onOpenSecurity={() => {

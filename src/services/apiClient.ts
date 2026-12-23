@@ -1,8 +1,6 @@
 import type {
   Category,
   CustomerInfo,
-  CustomerMessage,
-  MessageStatus,
   Order,
   OrderStatus,
   Product,
@@ -55,12 +53,24 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
     // Non-JSON response
   }
   if (!res.ok) {
+    const obj =
+      payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
     const errMsg =
-      payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
-        ? payload.error
+      obj && typeof obj['error'] === 'string'
+        ? obj['error']
         : `حدث خطأ أثناء الاتصال بالخادم (HTTP ${res.status}).`;
-    const error = new Error(errMsg) as Error & { status?: number };
+    const error = new Error(errMsg) as Error & {
+      status?: number;
+      locked?: boolean;
+      redirectHome?: boolean;
+      attemptsRemaining?: number;
+    };
     error.status = res.status;
+    if (obj && typeof obj['locked'] === 'boolean') error.locked = obj['locked'];
+    if (obj && typeof obj['redirectHome'] === 'boolean') error.redirectHome = obj['redirectHome'];
+    if (obj && typeof obj['attemptsRemaining'] === 'number') {
+      error.attemptsRemaining = obj['attemptsRemaining'];
+    }
     throw error;
   }
   return payload as T;
@@ -89,24 +99,6 @@ export const apiClient = {
     });
     const data = await parseJsonOrThrow<{ order: Order }>(res);
     return data.order;
-  },
-
-  async sendContactMessage(
-    payload: { customerName: string; phone: string; subject: string; message: string },
-    clientRequestId?: string
-  ): Promise<CustomerMessage> {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (clientRequestId) {
-      headers['Idempotency-Key'] = clientRequestId;
-    }
-    const res = await fetch(buildApiUrl('/api/messages'), {
-      method: 'POST',
-      credentials: 'include',
-      headers,
-      body: JSON.stringify({ ...payload, ...(clientRequestId ? { clientRequestId } : {}) }),
-    });
-    const data = await parseJsonOrThrow<{ message: CustomerMessage }>(res);
-    return data.message;
   },
 
   async getAuthStatus(): Promise<AdminAuthStatus> {
@@ -171,16 +163,9 @@ export const apiClient = {
     await parseJsonOrThrow(res);
   },
 
-  async fetchMessages(): Promise<CustomerMessage[]> {
-    const res = await adminFetch('/api/messages');
-    const data = await parseJsonOrThrow<{ messages: CustomerMessage[] }>(res);
-    return data.messages;
-  },
-
-  async updateMessageStatus(id: string, status: MessageStatus): Promise<void> {
-    const res = await adminFetch(`/api/messages/${encodeURIComponent(id)}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
+  async deleteOrder(id: string): Promise<void> {
+    const res = await adminFetch(`/api/orders/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     });
     await parseJsonOrThrow(res);
   },

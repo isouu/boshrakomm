@@ -28,8 +28,6 @@ import type {
   CartItem,
   Category,
   CustomerInfo,
-  CustomerMessage,
-  MessageStatus,
   Order,
   OrderStatus,
   Product,
@@ -53,7 +51,6 @@ interface StoreContextValue {
   products: Product[];
   categories: Category[];
   orders: Order[];
-  messages: CustomerMessage[];
   siteContent: SiteContent;
   cart: CartItem[];
   cartCount: number;
@@ -84,10 +81,10 @@ interface StoreContextValue {
   // Wishlist actions
   toggleWishlist: (productId: string) => void;
   isInWishlist: (productId: string) => boolean;
-  // Order & Message actions
+  // Order actions
   placeOrder: (customer: CustomerInfo, clientRequestId?: string) => Promise<Order>;
   updateOrderStatus: (orderId: string, status: OrderStatus) => Promise<boolean>;
-  updateMessageStatus: (messageId: string, status: MessageStatus) => Promise<boolean>;
+  deleteOrder: (orderId: string) => Promise<boolean>;
   // Admin Product CRUD
   addProduct: (product: Omit<Product, 'id' | 'createdAt'>) => Promise<Product | null>;
   updateProduct: (id: string, updates: Partial<Omit<Product, 'id'>>) => Promise<boolean>;
@@ -158,7 +155,7 @@ function parsePathToRoute(rawPath: string, rawSearch: string): AppRoute {
   if (segments[0] === 'cart') return { name: 'cart' };
   if (segments[0] === 'checkout') return { name: 'checkout' };
   if (segments[0] === 'about') return { name: 'about' };
-  if (segments[0] === 'contact') return { name: 'contact' };
+  if (segments[0] === 'contact') return { name: 'home' };
   if (segments[0] === 'terms') return { name: 'terms' };
   if (segments[0] === 'faq') return { name: 'faq' };
   if (segments[0] === 'admin') return { name: 'admin' };
@@ -221,7 +218,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [products, setProducts] = useState<Product[]>(initialProducts);
   const [categories, setCategories] = useState<Category[]>(initialCategories);
   const [orders, setOrders] = useState<Order[]>([]);
-  const [messages, setMessages] = useState<CustomerMessage[]>([]);
   const [siteContent, setSiteContent] = useState<SiteContent>(initialSiteContent);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [wishlist, setWishlist] = useState<string[]>([]);
@@ -295,19 +291,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const syncAdminRecords = useCallback(async () => {
-    const [ordersRes, messagesRes] = await Promise.allSettled([
-      apiClient.fetchOrders(),
-      apiClient.fetchMessages(),
-    ]);
-    if (ordersRes.status === 'fulfilled') {
-      setOrders(ordersRes.value);
-    } else {
-      console.error('[BOSHRAKOM FetchOrders]', ordersRes.reason);
-    }
-    if (messagesRes.status === 'fulfilled') {
-      setMessages(messagesRes.value);
-    } else {
-      console.error('[BOSHRAKOM FetchMessages]', messagesRes.reason);
+    try {
+      const freshOrders = await apiClient.fetchOrders();
+      setOrders(freshOrders);
+    } catch (err) {
+      console.error('[BOSHRAKOM FetchOrders]', err);
     }
   }, []);
 
@@ -327,7 +315,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       } else {
         setIsAdminAuthenticated(false);
         setOrders([]);
-        setMessages([]);
       }
     } catch (err) {
       setIsAdminAuthenticated(false);
@@ -338,7 +325,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           : 'تعذّر الاتصال بخادم المصادقة (/api/auth/status).'
       );
       setOrders([]);
-      setMessages([]);
     } finally {
       setAuthChecking(false);
     }
@@ -819,7 +805,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (status === 401) {
         setIsAdminAuthenticated(false);
         setOrders([]);
-        setMessages([]);
         setAuthError('انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً.');
         showToast('انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً', 'rose');
         return;
@@ -920,29 +905,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       });
 
-      es.addEventListener('message:created', (event) => {
-        if (disposed) return;
-        try {
-          const incoming = JSON.parse((event as MessageEvent<string>).data) as CustomerMessage;
-          if (!incoming?.id) return;
-          setMessages((prev) => (prev.some((m) => m.id === incoming.id) ? prev : [incoming, ...prev]));
-          showToast(`رسالة جديدة من ${incoming.customerName}`, 'plum');
-        } catch {
-          // Ignore malformed SSE payload
-        }
-      });
-
-      es.addEventListener('message:updated', (event) => {
+      es.addEventListener('order:deleted', (event) => {
         if (disposed) return;
         try {
           const payload = JSON.parse((event as MessageEvent<string>).data) as {
             id?: string;
-            status?: MessageStatus;
           };
-          if (!payload?.id || !payload?.status) return;
-          setMessages((prev) =>
-            prev.map((m) => (m.id === payload.id ? { ...m, status: payload.status! } : m))
-          );
+          if (!payload?.id) return;
+          setOrders((prev) => prev.filter((ord) => ord.id !== payload.id));
         } catch {
           // Ignore malformed SSE payload
         }
@@ -982,7 +952,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               if (status === 401 && !disposed) {
                 setIsAdminAuthenticated(false);
                 setOrders([]);
-                setMessages([]);
                 setAuthError('انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً.');
               }
             });
@@ -1059,25 +1028,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [handleAdminApiError, isAdminAuthenticated, orders, showToast]
   );
 
-  const updateMessageStatus = useCallback(
-    async (messageId: string, status: MessageStatus): Promise<boolean> => {
+  const deleteOrder = useCallback(
+    async (orderId: string): Promise<boolean> => {
       if (!isAdminAuthenticated) return false;
-      const previous = messages.find((m) => m.id === messageId)?.status;
-      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, status } : m)));
+      const previous = orders;
+      setOrders((prev) => prev.filter((ord) => ord.id !== orderId));
       try {
-        await apiClient.updateMessageStatus(messageId, status);
-        showToast('تم تحديث حالة الرسالة', 'plum');
+        await apiClient.deleteOrder(orderId);
+        showToast('تم حذف الطلب بنجاح', 'plum');
         return true;
       } catch (err) {
-        console.error('[BOSHRAKOM UpdateMessageStatus]', err);
-        if (previous) {
-          setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, status: previous } : m)));
-        }
-        handleAdminApiError(err, 'تعذّر تحديث حالة الرسالة');
+        console.error('[BOSHRAKOM DeleteOrder]', err);
+        setOrders(previous);
+        handleAdminApiError(err, 'تعذّر حذف الطلب من قاعدة البيانات');
         return false;
       }
     },
-    [handleAdminApiError, isAdminAuthenticated, messages, showToast]
+    [handleAdminApiError, isAdminAuthenticated, orders, showToast]
   );
 
   const addProduct = useCallback(
@@ -1260,16 +1227,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         showToast('مرحباً بك في لوحة إدارة المتجر', 'plum');
         return true;
       } catch (err) {
+        const status =
+          err && typeof err === 'object' && 'status' in err
+            ? (err as { status?: number }).status
+            : undefined;
+        const redirectHome =
+          err && typeof err === 'object' && 'redirectHome' in err
+            ? Boolean((err as { redirectHome?: boolean }).redirectHome)
+            : false;
         const message =
           err instanceof Error ? err.message : 'تعذّر تسجيل الدخول. حاول مرة أخرى.';
         setAuthError(message);
         setIsAdminAuthenticated(false);
+        if (status === 429 || redirectHome) {
+          showToast(message, 'rose');
+          navigate({ name: 'home' });
+        }
         return false;
       } finally {
         setAuthLoading(false);
       }
     },
-    [showToast, syncAdminRecords]
+    [navigate, showToast, syncAdminRecords]
   );
 
   const changeAdminPassword = useCallback(
@@ -1287,7 +1266,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         // Backend invalidated all sessions — require immediate re-login
         setIsAdminAuthenticated(false);
         setOrders([]);
-        setMessages([]);
         setAuthError('');
         showToast(res.message, 'gold');
         return { ok: true, message: res.message };
@@ -1298,7 +1276,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (status === 401 && message.includes('انتهت الجلسة')) {
           setIsAdminAuthenticated(false);
           setOrders([]);
-          setMessages([]);
         }
         return { ok: false, message };
       }
@@ -1319,7 +1296,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setIsAdminAuthenticated(false);
     setAuthError('');
     setOrders([]);
-    setMessages([]);
     showToast('تم تسجيل الخروج', 'plum');
   }, [showToast]);
 
@@ -1331,7 +1307,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       products,
       categories,
       orders,
-      messages,
       siteContent,
       cart,
       cartCount,
@@ -1359,7 +1334,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       isInWishlist,
       placeOrder,
       updateOrderStatus,
-      updateMessageStatus,
+      deleteOrder,
       addProduct,
       updateProduct,
       deleteProduct,
@@ -1392,7 +1367,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       products,
       categories,
       orders,
-      messages,
       siteContent,
       cart,
       cartCount,
@@ -1418,7 +1392,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       isInWishlist,
       placeOrder,
       updateOrderStatus,
-      updateMessageStatus,
+      deleteOrder,
       addProduct,
       updateProduct,
       deleteProduct,

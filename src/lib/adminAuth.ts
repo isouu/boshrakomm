@@ -4,7 +4,7 @@ import type { Request, Response } from 'express';
 
 export const ADMIN_SESSION_COOKIE = 'bosh_admin_session';
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
-export const MAX_FAILED_ATTEMPTS = 5;
+export const MAX_FAILED_ATTEMPTS = 3;
 export const LOCKOUT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const BCRYPT_COST = 12;
 
