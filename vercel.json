@@ -5,7 +5,7 @@
       "destination": "/api/index?__vercel_path=$1"
     },
     {
-      "source": "/((?!api/|assets/|robots\\.txt$).*)",
+      "source": "/((?!api/|assets/|robots\\.txt$|favicon[^/]*$|apple-touch-icon\\.png$).*)",
       "destination": "/index.html"
     }
   ]
