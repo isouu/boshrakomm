@@ -1,6 +1,6 @@
-import { STORE_CONFIG } from '../config/store';
-import { demoDoveProduct } from './demoProduct';
-import type { Category, FaqItem, Order, Product, SiteContent } from '../types/store';
+import { STORE_CONFIG } from '../config/store.ts';
+import { demoDoveProduct } from './demoProduct.ts';
+import type { Category, FaqItem, Order, Product, SiteContent } from '../types/store.ts';
 
 export const HERO_IMAGE = '/src/assets/images/hero_boshrakom_luxury_1797946538402.jpg';
 export const IMG_OUD = '/src/assets/images/product_oud_noir_perfume_1797946538273.jpg';

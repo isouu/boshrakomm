@@ -1297,6 +1297,10 @@ export function createApiApp(): express.Express {
         res.status(400).json({ error: 'محتوى الملف ليس صورة صالحة (JPG, PNG, WebP, GIF, AVIF, TIFF).' });
         return;
       }
+      if (code === 'SHARP_UNAVAILABLE') {
+        res.status(503).json({ error: 'مكتبة معالجة الصور غير متوفرة في بيئة الخادم الحالية.' });
+        return;
+      }
       res.status(500).json({ error: 'تعذّر تحويل الصورة إلى صيغة WebP.' });
       return;
     }

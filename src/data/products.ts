@@ -1,5 +1,5 @@
-import type { Category, Product } from '../types/store';
-import { initialCategories, initialProducts } from './mockData';
+import type { Category, Product } from '../types/store.ts';
+import { initialCategories, initialProducts } from './mockData.ts';
 
 export function getProducts(): Product[] {
   return initialProducts;

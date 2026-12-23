@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import sharp, { type Metadata, type OutputInfo } from 'sharp';
+import type { Metadata, OutputInfo } from 'sharp';
 
 export const MAX_IMAGE_UPLOAD_BYTES = 7 * 1024 * 1024; // 7 MB
 const MAX_INPUT_PIXELS = 50_000_000; // Guard against decompression bombs
@@ -91,6 +91,14 @@ export async function convertImageDataUrlToWebp(
   // Verify actual binary signature (never trust file extension or MIME type header)
   if (!hasKnownImageMagicBytes(inputBuffer)) {
     throw new Error('INVALID_IMAGE_CONTENT');
+  }
+
+  let sharp: (typeof import('sharp'))['default'];
+  try {
+    const mod = await import('sharp');
+    sharp = mod.default;
+  } catch {
+    throw new Error('SHARP_UNAVAILABLE');
   }
 
   let metadata: Metadata;
